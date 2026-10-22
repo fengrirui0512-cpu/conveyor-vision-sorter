@@ -1,0 +1,39 @@
+{
+  "robot": {
+    "host": "ROBOT_HOST",
+    "ssh_user": "ROBOT_USER",
+    "http_url": "http://ROBOT_HOST:11223",
+    "controller_ip_on_robot_lan": "ARM_CONTROLLER_IP",
+    "python_sdk_path": "path/to/official_python_sdk/linux",
+    "servo_period_s": 0.008,
+    "tool_number": null,
+    "user_number": null
+  },
+  "conveyor": {
+    "host": "CONVEYOR_HOST",
+    "port": 8080,
+    "pin_profile": "must_confirm",
+    "reverse_dead_time_s": 0.3,
+    "debounce_s": 0.03,
+    "heartbeat_timeout_s": 0.6
+  },
+  "vision": {
+    "weights": "models/fruit.pt",
+    "camera_matrix": null,
+    "T_base_camera": null,
+    "camera_mount": "must_confirm_fixed_or_wrist",
+    "rgb_depth_registered": false,
+    "max_rgb_depth_skew_s": 0.03,
+    "max_frame_age_s": 0.15
+  },
+  "calibration": {
+    "validated": false,
+    "apple_box_pose_mm_deg": null,
+    "orange_box_pose_mm_deg": null,
+    "home_pose_mm_deg": null,
+    "grasp_tcp_offset_mm": null,
+    "belt_workspace_mm": null,
+    "gripper_close_s": null,
+    "controller_watchdog_verified": false
+  }
+}

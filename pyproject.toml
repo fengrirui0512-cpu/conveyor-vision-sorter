@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "conveyor-vision-sorter"
+version = "0.1.0"
+description = "Offline Python simulation of bidirectional conveyor fruit sorting with dynamic target interception."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["Pillow>=10.0"]
+keywords = ["conveyor", "robotics", "simulation", "fruit-sorting", "target-tracking"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering",
+]
+
+[project.optional-dependencies]
+animation = ["numpy>=1.24", "imageio-ffmpeg>=0.6"]
+vision = ["numpy>=1.24", "opencv-python>=4.8", "ultralytics>=8.3"]
+
+[project.scripts]
+conveyor-sorter = "sorting.animation:main"
+conveyor-sorter-sim = "sorting.simulation:main"
+
+[project.urls]
+Repository = "https://github.com/XiaoMa-77/conveyor-vision-sorter"
+Issues = "https://github.com/XiaoMa-77/conveyor-vision-sorter/issues"
+
+[tool.setuptools]
+packages = ["sorting"]

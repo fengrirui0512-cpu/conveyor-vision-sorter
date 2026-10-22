@@ -1,0 +1,42 @@
+# Local environments, build products and caches
+.venv*/
+venv/
+.runtime/
+.publication/
+.planning/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Machine-specific settings, credentials and model assets
+/config.json
+/config.local*.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+/models/
+*.log
+
+# Publish only curated demonstration artifacts
+/outputs/*
+!/outputs/dynamic_sorting_demo.mp4
+!/outputs/dynamic_sorting_demo.gif
+!/outputs/animation_report.json
+!/outputs/scene_start.png
+!/outputs/tracking.png
+!/outputs/infrared_reversal.png
+!/outputs/dynamic_pick.png
+!/outputs/placing.png
+!/outputs/completed.png

@@ -1,0 +1,6 @@
+# Optional: only needed for real camera inference, not the offline demo/tests.
+numpy>=1.24
+opencv-python>=4.8
+ultralytics>=8.3
+# Use the supplied matching official fairino Python SDK on the robot Linux host.
+# RPi.GPIO belongs on the conveyor Raspberry Pi; do not install it on Windows.

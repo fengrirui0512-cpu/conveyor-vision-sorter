@@ -1,0 +1,81 @@
+import unittest
+from unittest.mock import Mock, patch
+
+from sorting.servo import PickCancelled
+from sorting.supervisor import SortSupervisor
+from sorting.tracking import Detection, InterceptPlanner
+
+
+class SupervisorTests(unittest.TestCase):
+    def setUp(self):
+        self.arm = Mock()
+        self.arm.pose.return_value = [500, 150, 100, 0, 0, 0]
+        self.cycle = Mock()
+        self.cycle.carrying = False
+        self.cycle.execute.return_value = {"success": True, "label": "apple", "track_id": 1}
+        self.factory = Mock(return_value=self.cycle)
+        self.recover, self.stop = Mock(), Mock()
+        routes = {label: ([[0]*6, [0]*6], 0) for label in ("apple", "orange")}
+        self.supervisor = SortSupervisor(self.arm, InterceptPlanner(xmin=50, xmax=950),
+                                         self.factory, routes, self.recover, self.stop)
+
+    def prepare(self):
+        self.supervisor.update_belt({"mode": "forward", "epoch": 1}, 9.99)
+        for index in range(4):
+            stamp = 9.88+index*0.03
+            self.supervisor.update_detections([Detection("apple", 400, 150, stamp)], stamp, 1)
+
+    def test_success_counts_only_completed_cycle(self):
+        with patch("sorting.supervisor.time.monotonic", return_value=10):
+            self.prepare()
+            result = self.supervisor.run_one()
+        self.assertEqual(result["status"], "sorted")
+        self.assertEqual(self.supervisor.counts, {"apple": 1, "orange": 0})
+        self.cycle.close.assert_called_once()
+        self.assertIsNone(self.supervisor.reserved_id)
+
+    def test_fault_does_not_trigger_automatic_recovery_motion(self):
+        def abort(*args):
+            self.supervisor.update_belt({"mode": "estop", "epoch": 2}, 10)
+            raise PickCancelled("belt stopped, faulted, or telemetry stale")
+        self.cycle.execute.side_effect = abort
+        with patch("sorting.supervisor.time.monotonic", return_value=10):
+            self.prepare()
+            with self.assertRaises(PickCancelled):
+                self.supervisor.run_one()
+        self.recover.assert_not_called()
+        self.stop.assert_called_once()
+        self.assertTrue(self.supervisor.requires_recovery)
+
+    def test_empty_jaw_reversal_uses_calibrated_recovery(self):
+        def abort(*args):
+            self.supervisor.update_belt({"mode": "reversing", "epoch": 2}, 10)
+            raise PickCancelled("belt motion epoch changed")
+        self.cycle.execute.side_effect = abort
+        with patch("sorting.supervisor.time.monotonic", return_value=10):
+            self.prepare()
+            result = self.supervisor.run_one()
+        self.assertEqual(result["status"], "cancelled_and_retracted")
+        self.recover.assert_called_once()
+        self.stop.assert_not_called()
+        self.assertEqual(self.supervisor.counts["apple"], 0)
+
+    def test_pre_reversal_frame_is_discarded(self):
+        with patch("sorting.supervisor.time.monotonic", return_value=10):
+            self.supervisor.update_belt({"mode": "reverse", "epoch": 2}, 9.99)
+            accepted = self.supervisor.update_detections(
+                [Detection("apple", 400, 150, 9.95)], 9.95, 1)
+        self.assertFalse(accepted)
+
+    def test_cycle_factory_failure_clears_reservation_and_stops_system(self):
+        self.factory.side_effect = ValueError("calibration missing")
+        with patch("sorting.supervisor.time.monotonic", return_value=10):
+            self.prepare()
+            with self.assertRaises(ValueError):
+                self.supervisor.run_one()
+        self.assertIsNone(self.supervisor.reserved_id)
+        self.stop.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
