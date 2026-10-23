@@ -8,7 +8,9 @@ import argparse
 import json
 import math
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -74,19 +76,23 @@ class SceneRenderer:
             draw.line((x-r+4, y-r+5, x+r-5, y+r-5), fill="#546a82", width=3)
             draw.line((x+r-5, y-r+5, x-r+5, y+r-5), fill="#546a82", width=3)
 
-    def arm(self, draw, sim):
-        tx, ty = self.point(*sim.arm_xy)
+    @staticmethod
+    def arm_geometry(sim):
+        """Use a fixed elbow branch whose full joint envelope fits the scene."""
+        tx, ty = SceneRenderer.point(*sim.arm_xy)
         ty -= sim.arm_z*0.13
-        base = (480.0, 650.0)
+        base = (480.0, 460.0)
         dx, dy = tx-base[0], ty-base[1]
         length = math.hypot(dx, dy)
-        l1, l2 = 290.0, 280.0
+        l1, l2 = 215.0, 215.0
         length = min(l1+l2-0.1, max(abs(l1-l2)+0.1, length))
         theta = math.atan2(dy, dx)
         offset = math.acos(max(-1, min(1, (l1*l1+length*length-l2*l2)/(2*l1*length))))
-        choices = [(base[0]+l1*math.cos(theta+s*offset),
-                    base[1]+l1*math.sin(theta+s*offset)) for s in (-1, 1)]
-        elbow = min(choices, key=lambda p: max(0, 75-p[0])+max(0, p[0]-900)+max(0, 180-p[1]))
+        elbow = (base[0]+l1*math.cos(theta-offset), base[1]+l1*math.sin(theta-offset))
+        return base, elbow, (tx, ty)
+
+    def arm(self, draw, sim):
+        base, elbow, (tx, ty) = self.arm_geometry(sim)
         draw.ellipse((base[0]-35, base[1]-15, base[0]+35, base[1]+20), fill="#090f19")
         for a, b, width in [(base, elbow, 25), (elbow, (tx, ty), 19)]:
             draw.line((a[0]+4, a[1]+7, b[0]+4, b[1]+7), fill="#0b111d", width=width+6)
@@ -175,7 +181,7 @@ class SceneRenderer:
                            label, radius=11, shadow=False)
             self.text(draw, (cx, 581), f"{title}  {sim.counts[label]:02d}", 18, color, bold=True, anchor="mm")
         self.arm(draw, sim)
-        self.text(draw, (480, 680), "机械臂覆盖传送带整段长度", 12, MUTED, anchor="mm")
+        self.text(draw, (56, 675), "机械臂覆盖传送带整段长度", 12, MUTED)
 
         # Right dashboard.
         self.text(draw, (986, 132), "运行概览", 18, bold=True)
@@ -197,7 +203,7 @@ class SceneRenderer:
         self.text(draw, (986, 404), f"模拟抓空   {sim.missed:02d}", 13, MUTED)
         self.text(draw, (986, 431), f"杂物保留   {sum(f.label == 'other' for f in sim.fruits):02d}", 13, MUTED)
         self.text(draw, (986, 477), "任务阶段", 14, bold=True)
-        phase_titles = {"idle": "识别与稳定跟踪", "intercept": "预测拦截 / 随动下降", "lift": "夹持目标 / 抬升脱离", "place": "搬运至对应分类箱", "release": "下降释放 / 确认入箱", "retract": "抬起复位 / 重新规划"}
+        phase_titles = {"idle": "识别与稳定跟踪", "approach": "安全高度接近 / 换向重规划", "intercept": "预测拦截 / 随动下降", "lift": "夹持目标 / 抬升脱离", "place": "搬运至对应分类箱", "release": "下降释放 / 确认入箱", "retract": "抬起复位 / 重新规划"}
         self.text(draw, (986, 509), phase_titles[sim.phase], 15, CYAN)
         self.text(draw, (986, 554), "最近事件", 14, bold=True)
         for index, (stamp, event) in enumerate(sim.events[-3:]):
@@ -222,12 +228,57 @@ class SceneRenderer:
         return image
 
 
+class AnimationPlayer:
+    """Playback state is independent of Tk so resets and pause are testable."""
+
+    def __init__(self, seed: int, count: int, speed: float):
+        self.seed, self.count, self.speed = seed, count, speed
+        self.sim = Simulation(seed, count, speed)
+        self.paused = False
+        self.multiplier = 1.0
+        self.accumulator = 0.0
+
+    def toggle_pause(self) -> None:
+        self.paused = not self.paused
+
+    def toggle_rate(self) -> None:
+        self.multiplier = 2.0 if self.multiplier == 1.0 else 1.0
+
+    def reset(self, *, new_seed: bool = False) -> None:
+        if new_seed:
+            self.seed += 1
+        self.sim = Simulation(self.seed, self.count, self.speed)
+        self.paused = False
+        self.accumulator = 0.0
+
+    def reverse(self) -> None:
+        try:
+            direction = -self.sim.belt.direction if self.sim.belt.direction else -1
+            self.sim.belt.start(direction, self.sim.time)
+        except RuntimeError as exc:
+            self.sim.log(f"当前状态无法换向：{exc}")
+
+    def estop(self) -> None:
+        self.sim.belt.tick(self.sim.time, estop=True)
+        self.sim.log("已急停：传送带和机械臂动画停止；重置后重新开始")
+
+    def advance(self, elapsed: float) -> None:
+        if not math.isfinite(elapsed) or elapsed < 0:
+            raise ValueError("playback elapsed time must be finite and nonnegative")
+        if self.paused:
+            return
+        self.accumulator += min(elapsed, 0.1)*self.multiplier
+        while self.accumulator+1e-12 >= 0.01:
+            self.sim.step()
+            self.accumulator = max(0.0, self.accumulator-0.01)
+
+
 def interactive(seed: int, count: int, speed: float) -> None:
     import time
     import tkinter as tk
     from PIL import ImageTk
     renderer = SceneRenderer()
-    sim = Simulation(seed, count, speed)
+    player = AnimationPlayer(seed, count, speed)
     root = tk.Tk()
     root.title("动态传送带分拣 · 完整离线动画")
     root.configure(bg=BG)
@@ -235,39 +286,13 @@ def interactive(seed: int, count: int, speed: float) -> None:
     label.pack()
     controls = tk.Frame(root, bg=BG)
     controls.pack(fill="x", pady=9)
-    paused = False
-    multiplier = 1.0
-
-    def toggle():
-        nonlocal paused
-        paused = not paused
-
-    def restart():
-        nonlocal sim
-        sim = Simulation(seed, count, speed)
-
-    def shuffle():
-        nonlocal sim, seed
-        seed += 1
-        sim = Simulation(seed, count, speed)
-
-    def reverse():
-        try:
-            sim.belt.start(-sim.belt.direction if sim.belt.direction else -1, sim.time)
-        except RuntimeError:
-            pass
-
-    def estop():
-        sim.belt.tick(sim.time, estop=True)
-        sim.log("已急停：传送带和机械臂动画停止；重置后重新开始")
-
     def change_rate():
-        nonlocal multiplier
-        multiplier = 2.0 if multiplier == 1.0 else 1.0
-        rate_button.configure(text=f"播放速度 {multiplier:.0f}×")
+        player.toggle_rate()
+        rate_button.configure(text=f"播放速度 {player.multiplier:.0f}×")
 
-    for title, command in [("暂停 / 继续", toggle), ("重新演示", restart),
-                            ("重新随机布置", shuffle), ("手动换向", reverse), ("急停", estop)]:
+    for title, command in [("暂停 / 继续", player.toggle_pause), ("重新演示", player.reset),
+                            ("重新随机布置", lambda: player.reset(new_seed=True)),
+                            ("手动换向", player.reverse), ("急停", player.estop)]:
         tk.Button(controls, text=title, command=command, bg="#253c53", fg=INK,
                   activebackground="#35536e", activeforeground=INK, bd=0,
                   font=("Microsoft YaHei", 10), padx=16, pady=7).pack(side="left", padx=7)
@@ -275,19 +300,13 @@ def interactive(seed: int, count: int, speed: float) -> None:
                             bg="#253c53", fg=INK, bd=0, font=("Microsoft YaHei", 10), padx=16, pady=7)
     rate_button.pack(side="left", padx=7)
     previous = time.monotonic()
-    accumulator = 0.0
 
     def tick():
-        nonlocal previous, accumulator
+        nonlocal previous
         now = time.monotonic()
-        if not paused:
-            accumulator += min(now-previous, 0.1)*multiplier
-            while accumulator >= 0.01:
-                sim.step()
-                accumulator -= 0.01
+        player.advance(now-previous)
         previous = now
-        complete = not any(f.label != "other" for f in sim.fruits) and sim.held is None
-        photo = ImageTk.PhotoImage(renderer.render(sim, finished=complete))
+        photo = ImageTk.PhotoImage(renderer.render(player.sim, finished=player.sim.complete))
         label.configure(image=photo)
         label.image = photo
         root.after(30, tick)
@@ -296,73 +315,117 @@ def interactive(seed: int, count: int, speed: float) -> None:
     root.mainloop()
 
 
+def encode_gif(video: Path, gif: Path, *, fps: int = 8) -> dict:
+    """Two streaming passes: one global palette, then timestamped GIF encoding.
+
+    Only the current decoded frame and the palette are retained, rather than
+    keeping every indexed frame in a Python list. FFmpeg distributes GIF's
+    10 ms timestamp rounding instead of accumulating a fixed 125 -> 120 ms loss.
+    """
+    import imageio_ffmpeg
+    executable = imageio_ffmpeg.get_ffmpeg_exe()
+
+    def run(arguments):
+        process = subprocess.run([executable, "-hide_banner", "-loglevel", "error",
+                                  "-y", *arguments], capture_output=True, text=True)
+        if process.returncode:
+            raise RuntimeError(f"GIF encoder failed: {process.stderr[-2000:]}")
+
+    with tempfile.TemporaryDirectory(prefix=".palette-", dir=gif.parent) as directory:
+        palette = Path(directory) / "palette.png"
+        sampling = f"fps={fps},scale=640:400:flags=lanczos"
+        run(["-i", str(video), "-vf", sampling+",palettegen=max_colors=96:stats_mode=diff",
+             "-frames:v", "1", str(palette)])
+        run(["-i", str(video), "-i", str(palette), "-filter_complex",
+             f"[0:v]{sampling}[sampled];[sampled][1:v]paletteuse=dither=sierra2_4a",
+             "-loop", "0", str(gif)])
+    duration_ms = 0
+    with Image.open(gif) as animation:
+        frames = animation.n_frames
+        for index in range(frames):
+            animation.seek(index)
+            duration_ms += animation.info.get("duration", 0)
+    return {"gif_frames": frames, "gif_duration_seconds": duration_ms/1000,
+            "gif_fps": fps}
+
+
 def export(output: Path, seed: int, count: int, speed: float, fps: int = 24) -> dict:
+    """Publish media only after a complete, successfully encoded sorting run."""
+    if type(fps) is not int or not 1 <= fps <= 60:
+        raise ValueError("video fps must be an integer in 1..60")
     import numpy as np
     runtime = ROOT / ".runtime"
     if runtime.exists():
         sys.path.insert(0, str(runtime))
     import imageio_ffmpeg
-    output.mkdir(parents=True, exist_ok=True)
     renderer = SceneRenderer()
     sim = Simulation(seed, count, speed)
-    video = output / "dynamic_sorting_demo.mp4"
-    writer = imageio_ffmpeg.write_frames(str(video), (1280, 800), fps=fps,
-                                         codec="libx264", pix_fmt_in="rgb24",
-                                         pix_fmt_out="yuv420p", macro_block_size=16,
-                                         output_params=["-crf", "22", "-preset", "fast", "-movflags", "+faststart"])
-    writer.send(None)
-    gif_frames = []
-    intro_seconds, tail_seconds, maximum = 2.0, 5.0, 120.0
-    finished_at = None
-    frame_index = 0
-    captures = {"scene_start": 0.2, "tracking": 1.0}
-    captured = set()
-    try:
-        while frame_index/fps < maximum:
-            film_time = frame_index/fps
-            intro = film_time < intro_seconds
-            target_time = max(0.0, film_time-intro_seconds)
-            while sim.time+0.005 < target_time:
-                sim.step()
-            complete = (not any(f.label != "other" for f in sim.fruits)
-                        and sim.held is None and sim.phase == "idle")
-            if complete and finished_at is None:
-                finished_at = film_time
-            frame = renderer.render(sim, intro=intro, finished=complete)
-            writer.send(np.asarray(frame))
-            if frame_index % 3 == 0:
-                small = frame.resize((640, 400), Image.Resampling.LANCZOS)
-                gif_frames.append(small.quantize(colors=96, method=Image.Quantize.FASTOCTREE))
-            if not intro:
-                for name, timestamp in captures.items():
-                    if name not in captured and sim.time >= timestamp:
-                        frame.save(output / f"{name}.png")
-                        captured.add(name)
-                for name, condition in [("infrared_reversal", sim.belt.mode.value == "reversing"),
-                                         ("dynamic_pick", sim.phase == "lift"),
-                                         ("placing", sim.phase == "release"),
-                                         ("completed", complete)]:
-                    if name not in captured and condition:
-                        frame.save(output / f"{name}.png")
-                        captured.add(name)
-            if frame_index % (fps*5) == 0:
-                print(f"render {film_time:5.1f}s | sorted {sum(sim.counts.values())} | reversals {sim.belt.reversals}", flush=True)
-            frame_index += 1
-            if finished_at is not None and film_time-finished_at >= tail_seconds:
-                break
-    finally:
-        writer.close()
-    if finished_at is None:
-        raise RuntimeError("scene did not finish within 120 seconds; video is incomplete")
-    gif = output / "dynamic_sorting_demo.gif"
-    gif_frames[0].save(gif, save_all=True, append_images=gif_frames[1:], duration=125,
-                       loop=0, optimize=False, disposal=2)
-    report = {"video": video.name, "gif": gif.name,
-              "media_path_base": "report_directory",
-              "width": 1280, "height": 800, "fps": fps, "frames": frame_index,
-              "duration_seconds": round(frame_index/fps, 3),
-              "offline_only": True, "simulation": sim.report()}
-    (output / "animation_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".render-", dir=output) as directory:
+        staging = Path(directory)
+        video = staging / "dynamic_sorting_demo.mp4"
+        writer = imageio_ffmpeg.write_frames(str(video), (1280, 800), fps=fps,
+                                             codec="libx264", pix_fmt_in="rgb24",
+                                             pix_fmt_out="yuv420p", macro_block_size=16,
+                                             output_params=["-crf", "22", "-preset", "fast",
+                                                            "-movflags", "+faststart"])
+        intro_seconds, tail_seconds, maximum = 2.0, 5.0, 120.0
+        finished_at = None
+        frame_index = 0
+        captures = {"scene_start": 0.2, "tracking": 1.0}
+        captured = set()
+        try:
+            writer.send(None)
+            while frame_index/fps < maximum:
+                film_time = frame_index/fps
+                intro = film_time < intro_seconds
+                target_time = max(0.0, film_time-intro_seconds)
+                while sim.time+0.005 < target_time:
+                    sim.step()
+                complete = sim.complete
+                if complete and finished_at is None:
+                    finished_at = film_time
+                frame = renderer.render(sim, intro=intro, finished=complete)
+                writer.send(np.asarray(frame))
+                if not intro:
+                    for name, timestamp in captures.items():
+                        if name not in captured and sim.time >= timestamp:
+                            frame.save(staging / f"{name}.png")
+                            captured.add(name)
+                    conditions = [("infrared_reversal", sim.belt.mode.value == "reversing"),
+                                  ("dynamic_pick", sim.phase == "lift"),
+                                  ("placing", sim.phase == "release"), ("completed", complete)]
+                    for name, condition in conditions:
+                        if name not in captured and condition:
+                            frame.save(staging / f"{name}.png")
+                            captured.add(name)
+                if frame_index % (fps*5) == 0:
+                    print(f"render {film_time:5.1f}s | sorted {sum(sim.counts.values())} "
+                          f"| reversals {sim.belt.reversals}", flush=True)
+                frame_index += 1
+                if finished_at is not None and film_time-finished_at >= tail_seconds:
+                    break
+        finally:
+            writer.close()
+        if finished_at is None:
+            raise RuntimeError("scene did not finish within 120 seconds; previous output retained")
+        gif = staging / "dynamic_sorting_demo.gif"
+        gif_metadata = encode_gif(video, gif, fps=min(8, fps))
+        report = {"video": video.name, "gif": gif.name,
+                  "scenario": {"seed": seed, "count": count, "speed": speed},
+                  "media_path_base": "report_directory",
+                  "width": 1280, "height": 800, "fps": fps, "frames": frame_index,
+                  "duration_seconds": round(frame_index/fps, 3), **gif_metadata,
+                  "keyframes": sorted(f"{name}.png" for name in captured),
+                  "offline_only": True, "simulation": sim.report()}
+        report_file = staging / "animation_report.json"
+        report_file.write_text(json.dumps(report, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
+        # The manifest is replaced last; render/encode failures leave prior media intact.
+        for path in sorted(staging.iterdir()):
+            if path != report_file:
+                path.replace(output / path.name)
+        report_file.replace(output / report_file.name)
     print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
     return report
 

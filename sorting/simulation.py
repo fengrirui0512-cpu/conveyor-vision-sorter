@@ -1,6 +1,7 @@
 """Deterministic offline demonstration; never connects real devices."""
 
 import argparse
+from collections import deque
 from dataclasses import dataclass
 import json
 import math
@@ -45,8 +46,13 @@ class Simulation:
                        for i, label in enumerate(labels)]
         self.belt.start(1, 0.0)
         self.camera_at = 0.0
-        self.frames: list[tuple[float, int, list[Detection]]] = []
+        self.frames: deque[tuple[float, int, list[Detection]]] = deque()
         self.plan: PickPlan | None = None
+        self.target_id: int | None = None
+        self.target_label: str | None = None
+        self.descent_seconds = 0.26
+        self.reversal_margin = 0.08
+        self.replans = 0
         self.arm_xy = (500.0, 365.0)
         self.arm_start = self.arm_xy
         self.phase = "idle"
@@ -66,6 +72,61 @@ class Simulation:
         self.events.append((self.time, message))
         self.events = self.events[-20:]
 
+    @property
+    def complete(self) -> bool:
+        return (not any(f.label != "other" for f in self.fruits)
+                and self.held is None and self.phase == "idle")
+
+    def _cancel_pick(self, message: str) -> None:
+        self.plan = None
+        self.target_id = None
+        self.target_label = None
+        self.cancelled += 1
+        self.phase, self.phase_at = "retract", self.time
+        self.arm_start = self.arm_xy
+        self.log(message)
+
+    def _reversal_horizon(self) -> float:
+        """Estimate the next endpoint arrival from all recent detections.
+
+        Includes unknown objects; never reads ground-truth fruit identities.
+        A configured belt speed supplies the conservative common motion rate.
+        """
+        horizons = []
+        for track in self.tracker.tracks.values():
+            if not 0 <= self.time-track.stamp <= self.planner.max_age:
+                continue
+            x, _ = track.predict(self.time)
+            remaining = 950-x if self.belt.direction == 1 else x-50
+            horizons.append(max(0.0, remaining/self.speed))
+        return min(horizons, default=0.0)
+
+    def _approach(self, dt: float) -> None:
+        track = self.tracker.tracks.get(self.target_id)
+        if (track is None or track.label != self.target_label
+                or self.time-track.stamp > self.tracker.ttl):
+            self._cancel_pick("目标丢失，抬起复位后重新选择")
+            return
+        self.arm_z = min(120.0, self.arm_z+400.0*dt)
+        if (not self.belt.direction or self.tracker.epoch != self.belt.epoch
+                or not self.planner.eligible(track, self.time)):
+            return
+        x, y = track.predict(self.time+self.descent_seconds)
+        x = max(self.planner.xmin, min(self.planner.xmax, x))
+        y = max(self.planner.ymin, min(self.planner.ymax, y))
+        distance = math.dist(self.arm_xy, (x, y))
+        ratio = min(1.0, self.planner.arm_speed*dt/max(distance, 1e-9))
+        self.arm_xy = tuple(a+(b-a)*ratio for a, b in zip(self.arm_xy, (x, y)))
+        contact = track.predict(self.time+self.descent_seconds)
+        if (math.dist(self.arm_xy, contact) <= 4.0 and self.arm_z >= 119.0
+                and self.planner.xmin <= contact[0] <= self.planner.xmax
+                and self.planner.ymin <= contact[1] <= self.planner.ymax
+                and self._reversal_horizon() >= self.descent_seconds+self.reversal_margin):
+            self.plan = PickPlan(track.id, track.label, *contact,
+                                 self.time+self.descent_seconds, self.belt.epoch, track.z)
+            self.phase, self.phase_at = "intercept", self.time
+            self.arm_start = self.arm_xy
+
     def step(self, dt: float = 0.01) -> None:
         if not 0 < dt <= 0.02:
             raise ValueError("use a fixed timestep <= 20 ms")
@@ -77,40 +138,40 @@ class Simulation:
         if self.belt.reversals != previous_reversals:
             self.log("右端红外遮挡 → 停驱动、准备反转" if self.belt.pending_direction == -1
                      else "左端红外遮挡 → 停驱动、准备正转")
+            if self.phase == "approach":
+                self.replans += 1
+                self.log("安全高度保留目标，换向后重新估计抓取时机")
         self.belt_offset += self.belt.direction * self.speed * dt
         for fruit in self.fruits:
             fruit.x += self.belt.direction * self.speed * dt
-        if t >= self.camera_at:
-            self.camera_at = t + 0.04
+        if t+1e-9 >= self.camera_at:
+            self.camera_at += 0.04
             detections = [Detection(f.label, f.x+self.random.gauss(0, 0.25),
                                     f.y+self.random.gauss(0, 0.15), t, 0.98)
                           for f in self.fruits]
             self.frames.append((t, self.belt.epoch, detections))
         while self.frames and self.frames[0][0] <= t - 0.04:
-            stamp, epoch, detections = self.frames.pop(0)
+            stamp, epoch, detections = self.frames.popleft()
             if epoch == self.belt.epoch:
                 self.tracker.update(detections, stamp, epoch)
         if self.belt.mode in (Mode.ESTOP, Mode.FAULT):
             return
         if self.plan and (not self.belt.direction or not self.planner.valid(
                 self.plan, self.tracker.tracks, t, self.belt.epoch)):
-            self.plan = None
-            self.cancelled += 1
-            self.phase, self.phase_at = "retract", t
-            self.arm_start = self.arm_xy
-            self.log("运动状态改变，取消旧抓取预测并抬起复位")
+            self._cancel_pick("下降期间运动状态改变，取消抓取并抬起复位")
         if self.phase == "idle" and self.belt.direction:
-            self.plan = self.planner.choose(self.tracker.tracks, t,
-                                            self.belt.epoch, self.arm_xy)
-            if self.plan:
-                self.phase, self.phase_at = "intercept", t
-                self.arm_start = self.arm_xy
+            track = self.planner.select_approach_target(self.tracker.tracks, t, self.arm_xy)
+            if track:
+                self.target_id, self.target_label = track.id, track.label
+                self.phase, self.phase_at = "approach", t
+        elif self.phase == "approach":
+            self._approach(dt)
         elif self.phase == "intercept" and self.plan:
             duration = self.plan.contact_at - self.phase_at
             q = min(1.0, (t-self.phase_at)/duration)
             self.arm_xy = tuple(a+(b-a)*q for a, b in zip(
                 self.arm_start, (self.plan.x, self.plan.y)))
-            self.arm_z = 120.0 - 98.0 * max(0.0, (q-0.6)/0.4)
+            self.arm_z = 120.0-98.0*q
             if t >= self.plan.contact_at:
                 candidates = [(math.dist((f.x, f.y), self.arm_xy), f.id, f)
                               for f in self.fruits if f.label == self.plan.label]
@@ -132,6 +193,8 @@ class Simulation:
                 self.phase_at = t
                 self.arm_start = self.arm_xy
                 self.plan = None
+                self.target_id = None
+                self.target_label = None
         elif self.phase == "lift" and self.held:
             q = min(1.0, (t-self.phase_at)/0.35)
             self.arm_z = 22.0+98.0*q
@@ -164,6 +227,7 @@ class Simulation:
             self.arm_z += (120.0-self.arm_z)*0.2
             if q == 1:
                 self.phase = "idle"
+                self.arm_z = 120.0
 
     def report(self) -> dict:
         return {"simulation_seconds": round(self.time, 2), "sorted": self.counts,
@@ -171,101 +235,16 @@ class Simulation:
                               for label in ("apple", "orange", "other")},
                 "held": self.held.label if self.held else None,
                 "reversals": self.belt.reversals, "cancelled_picks": self.cancelled,
+                "approach_replans": self.replans, "complete": self.complete,
                 "missed_picks": self.missed, "belt": self.belt.status(),
                 "moving_pick_count": sum(p["belt_direction"] != 0 for p in self.pick_log),
                 "picks": self.pick_log}
 
 
 def show_gui(seed: int, count: int, speed: float) -> None:
-    import time
-    import tkinter as tk
-    sim = Simulation(seed, count, speed)
-    root = tk.Tk()
-    root.title("Python 动态传送带分拣 · 离线仿真")
-    root.configure(bg="#101827")
-    canvas = tk.Canvas(root, width=1100, height=650, bg="#101827", highlightthickness=0)
-    canvas.pack()
-    controls = tk.Frame(root, bg="#101827")
-    controls.pack(pady=8)
-    colors = {"apple": "#ed5860", "orange": "#ffad42", "other": "#8b9bb0"}
-
-    def start():
-        try:
-            sim.belt.start(1, sim.time)
-        except RuntimeError:
-            pass
-
-    def reverse():
-        try:
-            sim.belt.start(-sim.belt.direction if sim.belt.direction else -1, sim.time)
-        except RuntimeError:
-            pass
-
-    def estop():
-        sim.belt.tick(sim.time, estop=True)
-
-    def reset():
-        nonlocal sim
-        sim = Simulation(seed, count, speed)
-
-    for title, callback in [("启动", start), ("停止传送带", sim.belt.stop),
-                            ("切换方向", reverse), ("急停", estop), ("重置场景", reset)]:
-        if title == "停止传送带":
-            callback = lambda: sim.belt.stop()
-        tk.Button(controls, text=title, command=callback, font=("Microsoft YaHei", 11),
-                  padx=18, pady=5).pack(side=tk.LEFT, padx=7)
-    previous = time.monotonic()
-    accumulator = 0.0
-
-    def draw():
-        nonlocal previous, accumulator
-        now = time.monotonic()
-        accumulator += min(now-previous, 0.1)
-        previous = now
-        while accumulator >= 0.01:
-            sim.step()
-            accumulator -= 0.01
-        canvas.delete("all")
-        canvas.create_text(45, 35, text="动态传送带分拣", fill="white", anchor="w",
-                           font=("Microsoft YaHei", 23, "bold"))
-        canvas.create_text(45, 76, text="Python 离线仿真 | 合成检测 → 跟踪 → 运动预测 → 抓取 → 分类放置",
-                           fill="#aebdd0", anchor="w", font=("Microsoft YaHei", 12))
-        canvas.create_rectangle(45, 130, 1055, 370, fill="#28374c", outline="#54677c", width=3)
-        for i in range(25):
-            x = 50+(i*45 + sim.belt.direction*sim.time*sim.speed) % 1000
-            canvas.create_line(x, 140, x, 360, fill="#35465d")
-        canvas.create_rectangle(100, 165, 1000, 335, dash=(5, 5), outline="#65c9bd", width=2)
-        for x, blocked in [(100, sim.belt.rear.stable), (1000, sim.belt.front.stable)]:
-            canvas.create_line(x, 120, x, 380, fill="#f45b69" if blocked else "#5ae0bd", width=3)
-        for fruit in sim.fruits:
-            x, y = fruit.x+50, fruit.y+100
-            canvas.create_oval(x-17, y-17, x+17, y+17, fill=colors[fruit.label], outline="")
-            canvas.create_text(x, y-28, text=fruit.label, fill="white", font=("Segoe UI", 9))
-        for track in sim.tracker.tracks.values():
-            x, y = track.predict(sim.time)
-            canvas.create_text(x+50, y+133, text=f"#{track.id} v={track.vx:.0f}", fill="#acc8e8")
-        if sim.plan:
-            x, y = sim.plan.x+50, sim.plan.y+100
-            canvas.create_line(x-12, y, x+12, y, fill="white", width=2)
-            canvas.create_line(x, y-12, x, y+12, fill="white", width=2)
-        for label, x, title in [("apple", 350, "苹果箱"), ("orange", 750, "橙子箱")]:
-            canvas.create_rectangle(x-85, 520, x+85, 620, fill="#263548", outline=colors[label], width=3)
-            canvas.create_text(x, 568, text=f"{title}  {sim.counts[label]}", fill="white",
-                               font=("Microsoft YaHei", 17, "bold"))
-        ax, ay = sim.arm_xy[0]+50, sim.arm_xy[1]+100
-        canvas.create_line(550, 480, ax, ay, fill="#d0def0", width=13)
-        canvas.create_oval(ax-12, ay-12, ax+12, ay+12, fill="#70b9ff", outline="white", width=2)
-        if sim.held:
-            canvas.create_oval(ax-10, ay+8, ax+10, ay+28, fill=colors[sim.held.label], outline="")
-        text = (f"t={sim.time:.1f}s   {sim.belt.mode.value}   "
-                f"反转 {sim.belt.reversals}   取消 {sim.cancelled}   {sim.phase}")
-        canvas.create_text(45, 410, text=text, fill="#b9cee6", anchor="w",
-                           font=("Microsoft YaHei", 12))
-        canvas.create_text(45, 440, text=sim.belt.reason, fill="#86a4c5", anchor="w")
-        root.after(16, draw)
-
-    draw()
-    root.mainloop()
+    """Use the same tested player as the primary entrypoint."""
+    from .animation import interactive
+    interactive(seed, count, speed)
 
 
 def main() -> None:

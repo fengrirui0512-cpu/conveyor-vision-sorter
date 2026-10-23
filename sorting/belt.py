@@ -97,6 +97,8 @@ class BeltController:
             raise RuntimeError("stop input active")
         if self.front.stable and self.rear.stable:
             raise RuntimeError("both endpoints obstructed")
+        if (direction == 1 and self.front.stable) or (direction == -1 and self.rear.stable):
+            raise RuntimeError("destination endpoint obstructed; choose the clear direction")
         if self.mode == Mode.REVERSING:
             raise RuntimeError("direction change already in progress")
         if ((self.direction and self.direction != direction)

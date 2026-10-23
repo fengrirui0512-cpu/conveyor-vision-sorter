@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "conveyor-vision-sorter"
-version = "0.1.0"
+version = "0.2.0"
 description = "Offline Python simulation of bidirectional conveyor fruit sorting with dynamic target interception."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -1,14 +1,31 @@
 {
   "video": "dynamic_sorting_demo.mp4",
   "gif": "dynamic_sorting_demo.gif",
+  "scenario": {
+    "seed": 7,
+    "count": 12,
+    "speed": 70
+  },
+  "media_path_base": "report_directory",
   "width": 1280,
   "height": 800,
   "fps": 24,
-  "frames": 1109,
-  "duration_seconds": 46.208,
+  "frames": 834,
+  "duration_seconds": 34.75,
+  "gif_frames": 278,
+  "gif_duration_seconds": 34.76,
+  "gif_fps": 8,
+  "keyframes": [
+    "completed.png",
+    "dynamic_pick.png",
+    "infrared_reversal.png",
+    "placing.png",
+    "scene_start.png",
+    "tracking.png"
+  ],
   "offline_only": true,
   "simulation": {
-    "simulation_seconds": 44.17,
+    "simulation_seconds": 32.71,
     "sorted": {
       "apple": 5,
       "orange": 4
@@ -19,14 +36,16 @@
       "other": 3
     },
     "held": null,
-    "reversals": 19,
-    "cancelled_picks": 8,
+    "reversals": 13,
+    "cancelled_picks": 0,
+    "approach_replans": 4,
+    "complete": true,
     "missed_picks": 0,
     "belt": {
       "mode": "reverse",
       "direction": -1,
-      "epoch": 39,
-      "reversals": 19,
+      "epoch": 27,
+      "reversals": 13,
       "front": false,
       "rear": false,
       "reason": "reverse interlock complete"
@@ -34,60 +53,59 @@
     "moving_pick_count": 9,
     "picks": [
       {
-        "label": "apple",
-        "time": 2.65,
-        "belt_direction": -1,
-        "error_mm": 3.043
+        "label": "orange",
+        "time": 0.62,
+        "belt_direction": 1,
+        "error_mm": 2.501
       },
       {
         "label": "orange",
-        "time": 6.93,
-        "belt_direction": -1,
-        "error_mm": 1.5
+        "time": 4.05,
+        "belt_direction": 1,
+        "error_mm": 3.886
       },
       {
         "label": "apple",
-        "time": 11.16,
+        "time": 6.78,
         "belt_direction": -1,
-        "error_mm": 4.854
+        "error_mm": 1.744
       },
       {
         "label": "orange",
-        "time": 15.51,
+        "time": 9.53,
+        "belt_direction": 1,
+        "error_mm": 2.072
+      },
+      {
+        "label": "apple",
+        "time": 12.77,
+        "belt_direction": 1,
+        "error_mm": 1.067
+      },
+      {
+        "label": "apple",
+        "time": 15.61,
         "belt_direction": -1,
-        "error_mm": 2.472
+        "error_mm": 2.02
       },
       {
         "label": "orange",
-        "time": 19.7,
+        "time": 19.11,
         "belt_direction": -1,
-        "error_mm": 7.415
+        "error_mm": 2.059
       },
       {
         "label": "apple",
-        "time": 24.04,
-        "belt_direction": -1,
-        "error_mm": 2.572
-      },
-      {
-        "label": "orange",
-        "time": 28.25,
-        "belt_direction": -1,
-        "error_mm": 4.971
+        "time": 21.96,
+        "belt_direction": 1,
+        "error_mm": 1.652
       },
       {
         "label": "apple",
-        "time": 32.66,
-        "belt_direction": -1,
-        "error_mm": 2.357
-      },
-      {
-        "label": "apple",
-        "time": 36.97,
-        "belt_direction": -1,
-        "error_mm": 10.726
+        "time": 25.51,
+        "belt_direction": 1,
+        "error_mm": 0.341
       }
     ]
-  },
-  "media_path_base": "report_directory"
+  }
 }

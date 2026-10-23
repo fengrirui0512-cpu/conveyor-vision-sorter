@@ -6,11 +6,11 @@ Conveyor Vision Sorter demonstrates moving-target tracking, predictive intercept
 
 项目模拟苹果、橙子及杂物在小型传送带上持续运动：物体遮挡两端红外后，传送带自动反向；机械臂覆盖传送带整段长度，跟踪运动中的水果，完成抓取、抬升、分类放置和复位。界面同步展示目标轨迹、预测抓取点、传感器状态、任务阶段与分拣统计。
 
-**版本：0.1.0 · 离线仿真可运行 · 真机接口处于预留与模拟测试阶段。** 默认启动入口仅运行离线场景。
+**版本：0.2.0 · 离线仿真可运行 · 真机接口处于预留与模拟测试阶段。** 默认启动入口仅运行离线场景。
 
 ![动态传送带分拣场景](outputs/tracking.png)
 
-[完整 MP4 演示](outputs/dynamic_sorting_demo.mp4) · [循环 GIF](outputs/dynamic_sorting_demo.gif) · [仿真报告](outputs/animation_report.json) · [详细系统设计](docs/系统设计与demo优化.md)
+[完整 MP4 演示](outputs/dynamic_sorting_demo.mp4) · [循环 GIF](outputs/dynamic_sorting_demo.gif) · [仿真报告](outputs/animation_report.json) · [详细系统设计](docs/系统设计与demo优化.md) · [优化验证记录](docs/优化验证记录.md) · [更新记录](CHANGELOG.md)
 
 ## 目录
 
@@ -49,21 +49,22 @@ Conveyor Vision Sorter demonstrates moving-target tracking, predictive intercept
 
 | 指标 | 默认完整动画 |
 |---|---:|
-| 视频时长 | 46.208 秒 |
+| 视频时长 | 34.75 秒 |
 | 视频规格 | 1280 × 800，24 FPS，H.264 / YUV420P |
-| 总视频帧数 | 1109 |
+| 总视频帧数 | 834 |
 | 苹果入箱 | 5 / 5 |
 | 橙子入箱 | 4 / 4 |
 | 杂物保留 | 3 件 |
 | 传送带运动期间完成的抓取 | 9 次 |
-| 影片结束时反转次数 | 19 次 |
-| 换向导致的任务取消 | 8 次 |
+| 影片结束时反转次数 | 13 次 |
+| 预接近阶段安全重规划 | 4 次 |
+| 换向导致的下降任务取消 | 0 次 |
 | 模拟抓空 | 0 次 |
 
 反转次数对应随附视频的结束时刻。持续运行 60 秒或改变随机种子后，统计会变化。抓取误差与成功数量用于验证仿真逻辑，不作为实机精度或产能指标。
 
 <details>
-<summary>展开完整 GIF 动画（约 11 MB）</summary>
+<summary>展开完整 GIF 动画（约 5.4 MiB）</summary>
 
 ![完整离线分拣动画](outputs/dynamic_sorting_demo.gif)
 
@@ -162,7 +163,7 @@ python -m sorting.simulation --headless --seconds 60 --seed 7 --count 12 --speed
 python -m sorting.animation --export --output outputs
 ```
 
-导出包含 2 秒开场；全部目标水果入箱且机械臂复位后，保留 5 秒结束画面。若在 120 秒视频时间内仍未完成，会明确报错，不生成成功报告；可能保留部分视频，需调整参数后重新导出。
+导出包含 2 秒开场；全部目标水果入箱且机械臂复位后，保留 5 秒结束画面。若在 120 秒视频时间内仍未完成，会明确报错。渲染和编码在临时目录完成；失败清理临时内容，保留上一次成功输出。
 
 | 输出 | 内容 |
 |---|---|
@@ -174,7 +175,7 @@ python -m sorting.animation --export --output outputs
 | `dynamic_pick.png` / `placing.png` | 首次动态抓取与分类放置 |
 | `completed.png` | 完成分拣并复位时的画面 |
 
-报告中的媒体文件名相对于报告所在目录解析。重复导出至同一路径会覆盖同名媒体和截图；保留不同实验时应指定新的 `--output` 目录。
+报告中的媒体文件名相对于报告所在目录解析。全部编码成功后才替换同名媒体和截图，并最后更新报告。GIF 使用两遍流式编码，不在 Python 中保存完整帧列表；MP4/GIF 按时间戳对齐。保留不同实验时应指定新的 `--output` 目录。
 
 ## 系统架构
 
@@ -240,7 +241,7 @@ p(t_contact) = p(t_capture) + v × (t_contact - t_capture)
 
 目标需满足类别、置信度、连续观测次数、新鲜度与位置条件。跟踪 ID 通过检测关联产生，未直接使用仿真物体的内部 ID。
 
-传送带启动、停止、进入换向和恢复运行时更新运动版本 `epoch`。任务保存创建时的版本；版本变化后，未完成的预测失效。动画撤销该任务、抬起复位，利用换向后的新观测重新规划。已经在仿真中夹住的水果继续被搬运至分类箱。
+传送带启动、停止、进入换向和恢复运行时更新运动版本 `epoch`。安全高度预接近阶段保留目标，换向后等待连续新观测重新估计。下降前检查全场水果与杂物的下一次端点到达时间，留足 260 ms 下降抓取及 80 ms 余量。已经承诺下降的任务若运动版本变化仍会取消并抬起复位；已夹住的水果继续分类搬运。
 
 ### 主要仿真参数
 
@@ -254,6 +255,7 @@ p(t_contact) = p(t_capture) + v × (t_contact - t_capture)
 | 换向关闭互锁 | 300 ms | 两路驱动先关闭再反向 |
 | 目标新鲜度 | 120 ms | 动画规划默认值 |
 | 连续观测门限 | 4 帧 | 达到门限后参与目标选择 |
+| 短程下降 / 换向余量 | 260 / 80 ms | 对齐后仅在时间窗口足够时下降 |
 | 演示工作段 | X：50～950 | 左右红外之间的完整可用段 |
 
 这些值用于离线演示。实机互锁时间、速度、可达空间与通信周期需要独立测量。
@@ -282,6 +284,7 @@ conveyor-vision-sorter/
 ├── main.py                         # 完整离线交互动画入口
 ├── README.md
 ├── pyproject.toml                  # 安装元数据和可选依赖
+├── CHANGELOG.md                    # 版本更新记录
 ├── requirements-simulation.txt
 ├── requirements-vision.txt         # 后续真实视觉接入的可选依赖
 ├── config.example.json             # 通用配置模板
@@ -299,10 +302,14 @@ conveyor-vision-sorter/
 ├── tests/
 │   ├── test_sorting.py
 │   ├── test_servo_network.py
-│   └── test_supervisor.py
+│   ├── test_supervisor.py
+│   ├── test_regressions.py
+│   ├── test_animation.py
+│   └── test_media.py
 ├── outputs/                        # 随附视频、GIF、报告和关键帧
 ├── docs/
-│   └── 系统设计与demo优化.md
+│   ├── 系统设计与demo优化.md
+│   └── 优化验证记录.md
 └── .github/workflows/tests.yml      # Windows 多版本 Python 离线检查
 ```
 
@@ -315,19 +322,21 @@ python -m unittest discover -s tests -v
 python -m compileall -q sorting tests main.py
 ```
 
-当前包含 **31 项测试**，覆盖：
+当前包含 **45 项测试**，其中一项遍历 **200 组参数场景**，覆盖：
 
-- 红外消抖、迎面端点换向、正反输出互锁、停止后再反向启动的互锁。
+- 红外消抖、迎面端点换向、正反输出互锁、停止后反向启动互锁，以及目的端遮挡时禁止启动。
 - 普通停止、急停保持、双端遮挡、长时间遮挡和心跳丢失。
 - 位置关联与速度估计、过期/乱序检测、非目标类别筛选与运动版本失效。
-- 全段动态抓取、分类放置、杂物保留和反转期间的任务取消。
+- 全段动态抓取、分类放置、杂物保留、反转期间重规划，以及 10 个种子 × 4 种数量 × 5 种带速的 200 组回归。
+- 机械臂完整绘制边界、暂停/重置/倍速/急停、完成状态一致性。
+- 24/30 FPS 媒体转 GIF 的时长、导出失败保留旧结果和临时文件清理。
 - 假机械臂伺服调用、夹持/释放确认、轨迹步长限制及异常停止。
 - 假 GPIO 的 TCP 回环通信、端点换向、心跳停止和退出清理。
 - 调度成功计数、换向恢复、急停禁止自动恢复与目标保留清理。
 
 测试网络仅使用 `127.0.0.1` 和模拟对象，不访问设备主机。
 
-[GitHub Actions 工作流](.github/workflows/tests.yml) 为 Windows / Python 3.10、3.12 和 3.14 配置了离线测试、60 秒确定性场景与语法编译检查。首次远端执行结果以仓库 Actions 页面为准。
+[GitHub Actions 工作流](.github/workflows/tests.yml) 为 Windows / Python 3.10、3.12 和 3.14 配置了离线测试、60 秒确定性场景与语法编译检查。每次推送的远端结果以仓库 Actions 页面为准。
 
 ## 已有 demo 的优化
 

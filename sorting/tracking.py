@@ -47,6 +47,8 @@ class Tracker:
         self.last_stamp = -math.inf
 
     def update(self, detections: list[Detection], stamp: float, epoch: int) -> None:
+        if not math.isfinite(stamp):
+            raise ValueError("capture timestamp must be finite")
         if stamp <= self.last_stamp:
             return
         if any(d.stamp != stamp or not all(map(math.isfinite,
@@ -114,13 +116,32 @@ class InterceptPlanner:
         self.arm_speed, self.settle = arm_speed, settle
         self.max_age, self.min_hits = max_age, min_hits
 
+    def eligible(self, track: Track, now: float) -> bool:
+        return (track.label in ("apple", "orange") and track.confidence >= 0.7
+                and track.hits >= self.min_hits
+                and 0 <= now-track.stamp <= self.max_age)
+
+    def select_approach_target(self, tracks: dict[int, Track], now: float,
+                               arm_xy: tuple[float, float]) -> Track | None:
+        """Reserve a nearby target while the arm remains at safe clearance.
+
+        Unlike a committed intercept, overhead approach may span a conveyor
+        reversal. A fresh, feasible contact plan is required before descent.
+        """
+        candidates = []
+        for track in tracks.values():
+            if not self.eligible(track, now):
+                continue
+            x, y = track.predict(now)
+            if self.xmin <= x <= self.xmax and self.ymin <= y <= self.ymax:
+                candidates.append((math.dist(arm_xy, (x, y)), track.id, track))
+        return min(candidates, default=(None, None, None))[-1]
+
     def choose(self, tracks: dict[int, Track], now: float, epoch: int,
                arm_xy: tuple[float, float]) -> PickPlan | None:
         candidates = []
         for track in tracks.values():
-            if (track.label not in ("apple", "orange") or track.confidence < 0.7
-                    or track.hits < self.min_hits
-                    or not 0 <= now - track.stamp <= self.max_age):
+            if not self.eligible(track, now):
                 continue
             travel = self.settle
             for _ in range(12):
