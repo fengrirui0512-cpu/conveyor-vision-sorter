@@ -1,10 +1,16 @@
 # 更新记录
 
+## 0.3.2 — 2026-10-24
+
+### 文档
+
+- 完整基准报告提交入仓：`docs/benchmark-report.md`（环境、计时口径、复现命令与同日复跑记录，两轮独立运行结论一致），README 链接之；移除 `docs/benchmark.png` 图表（带口径说明的报告比图更严谨）。
+
 ## 0.3.1 — 2026-10-24
 
 ### 文档配图
 
-- README 新增三张配图：三层系统框架图（`docs/architecture.png`，表现层 / 仿真核心层 / 预留设备层）、关键控制机制图（`docs/mechanism.png`，传送带状态机 + 动态拦截五步预测）、CPU 推理基准对比图（`docs/benchmark.png`，实测数据渲染）；与既有 Mermaid 图互补，Mermaid 保留供文本模式阅读。
+- README 新增配图：三层系统框架图（`docs/architecture.png`，表现层 / 仿真核心层 / 预留设备层）与关键控制机制图（`docs/mechanism.png`，传送带状态机 + 动态拦截五步预测）；与既有 Mermaid 图互补，Mermaid 保留供文本模式阅读。
 
 ## 0.3.0 — 2026-10-24
 

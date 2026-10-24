@@ -384,14 +384,14 @@ python scripts/benchmark.py --pytorch models/fruit.pt --onnx models/fruit.onnx
 
 参考权重 `yolov8n` 的本机实测（Windows 11 / AMD Ryzen 9 8945HX / Python 3.12.10 / torch 2.14.1+cpu / onnxruntime 1.31.0，单帧端到端管线含预处理与 NMS）：
 
-![CPU 推理基准](docs/benchmark.png)
-
 | 后端 | 均值延迟 | P50 | P95 | 吞吐 |
 |---|---:|---:|---:|---:|
 | PyTorch（ultralytics） | 27.94 ms | 28.27 ms | 29.16 ms | 35.8 FPS |
 | ONNX Runtime CPU | 25.40 ms | 25.78 ms | 26.88 ms | 39.4 FPS（1.10x） |
 
 `yolov8n` 是最小规格检测模型，且 CPU 管线中预处理与后处理占比较高，因此 ONNX 收益相对温和；模型变大或改用纯张量前向口径时差距会更明显。两后端对同一测试图的检测框数量一致，用于确认导出行为一致。水果权重到位后应以实测数据为准。
+
+完整基准报告（环境、计时口径与复现记录）见 [docs/benchmark-report.md](docs/benchmark-report.md)。
 
 ### 精度评估
 
