@@ -4,7 +4,8 @@
 
 ### 文档
 
-- 完整基准报告提交入仓：`docs/benchmark-report.md`（环境、计时口径、复现命令与同日复跑记录，两轮独立运行结论一致），README 链接之；移除 `docs/benchmark.png` 图表（带口径说明的报告比图更严谨）。
+- 完整基准报告提交入仓：`docs/benchmark-report.md`（环境、计时口径、复现命令与同日复跑记录，两轮独立运行结论一致），README 链接之。
+- 移除系统框架图 `docs/architecture.png`，系统架构以 Mermaid 图为准；机制图与基准图保留。
 
 ## 0.3.1 — 2026-10-24
 

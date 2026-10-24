@@ -180,8 +180,6 @@ python -m sorting.animation --export --output outputs
 
 ## 系统架构
 
-![系统框架图](docs/architecture.png)
-
 ```mermaid
 flowchart LR
     Scene[随机场景与传送带运动] --> Camera[合成相机 / 噪声与延迟]
@@ -383,6 +381,8 @@ python scripts/benchmark.py --pytorch models/fruit.pt --onnx models/fruit.onnx
 计时口径：预热 5 次后连续计时 30 次，统计均值 / P50 / P95 并折算单帧吞吐；`--warmup`、`--runs` 可调。测试图默认使用随附场景截图 `outputs/tracking.png`（缺失时按 `seed=7` 合成随机图）；提供 `--model-factory` 时切换为纯张量前向对比。结果同时打印终端表格并写入 `reports/benchmark.md`（该目录被 `.gitignore` 排除，仅保留在本地）。
 
 参考权重 `yolov8n` 的本机实测（Windows 11 / AMD Ryzen 9 8945HX / Python 3.12.10 / torch 2.14.1+cpu / onnxruntime 1.31.0，单帧端到端管线含预处理与 NMS）：
+
+![CPU 推理基准](docs/benchmark.png)
 
 | 后端 | 均值延迟 | P50 | P95 | 吞吐 |
 |---|---:|---:|---:|---:|
