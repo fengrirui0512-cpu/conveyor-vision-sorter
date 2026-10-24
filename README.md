@@ -180,21 +180,7 @@ python -m sorting.animation --export --output outputs
 
 ## 系统架构
 
-```mermaid
-flowchart LR
-    Scene[随机场景与传送带运动] --> Camera[合成相机 / 噪声与延迟]
-    Camera --> Tracker[位置关联 / ID / 速度估计]
-    Tracker --> Planner[目标选择 / 接触点预测]
-    Planner --> Arm[接近 / 抓取 / 抬升 / 搬运 / 释放 / 复位]
-    Arm --> Boxes[苹果箱与橙子箱]
-    Scene --> IR[左右端点红外]
-    IR --> Belt[传送带状态机]
-    Belt --> Scene
-    Belt -->|epoch变化使旧任务失效| Planner
-    Scene --> UI[交互动画与事件仪表盘]
-    Arm --> UI
-    Tracker --> UI
-```
+![系统框架图](docs/architecture.png)
 
 仿真与后续设备接入共享传送带状态机和跟踪/预测数据结构。动画入口只组合离线模块，设备适配器通过独立模块显式使用。
 
