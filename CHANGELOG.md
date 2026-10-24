@@ -1,5 +1,15 @@
 # 更新记录
 
+## 0.3.0 — 2026-10-24
+
+### 部署与性能
+
+- 新增 `scripts/export_onnx.py`：ultralytics YOLO 官方 export API 与通用 `torch.onnx.export`（batch 维动态轴）两条导出路径，导出后用 onnxruntime 做加载自检并打印张量信息。
+- 新增 `scripts/benchmark.py`：对比 PyTorch 与 ONNX Runtime CPU 推理，预热 5 次、计时 30 次统计均值 / P50 / P95 与 FPS，输出终端表格并写入 `reports/benchmark.md`。
+- 使用 COCO 参考权重 `yolov8n` 完成 Windows CPU 端到端实测：单帧端到端延迟 27.94 ms 降至 25.40 ms（约 1.10x，35.8 提升至 39.4 FPS）；水果权重到位后以相同命令复现。
+- README 新增"性能与部署"一节：导出与基准命令、实测数据、精度评估前置条件（仓库暂无验证集）及 TensorRT / 边缘设备路线说明。
+- `requirements-vision.txt` 与 pyproject `vision` 可选依赖补充 onnxruntime、onnxslim；新增 `[tool.ruff]`（line-length 100）；`.gitignore` 排除 `*.onnx` 与 `/reports/`。
+
 ## 0.2.0 — 2026-10-24
 
 ### 抓取与控制

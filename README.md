@@ -6,7 +6,7 @@ Conveyor Vision Sorter demonstrates moving-target tracking, predictive intercept
 
 项目模拟苹果、橙子及杂物在小型传送带上持续运动：物体遮挡两端红外后，传送带自动反向；机械臂覆盖传送带整段长度，跟踪运动中的水果，完成抓取、抬升、分类放置和复位。界面同步展示目标轨迹、预测抓取点、传感器状态、任务阶段与分拣统计。
 
-**版本：0.2.0 · 离线仿真可运行 · 真机接口处于预留与模拟测试阶段。** 默认启动入口仅运行离线场景。
+**版本：0.3.0 · 离线仿真可运行 · 真机接口处于预留与模拟测试阶段。** 默认启动入口仅运行离线场景。
 
 ![动态传送带分拣场景](outputs/tracking.png)
 
@@ -24,6 +24,7 @@ Conveyor Vision Sorter demonstrates moving-target tracking, predictive intercept
 - [配置与模块边界](#配置与模块边界)
 - [项目结构](#项目结构)
 - [测试与持续集成](#测试与持续集成)
+- [性能与部署](#性能与部署)
 - [已有 demo 的优化](#已有-demo-的优化)
 - [真机接入计划与当前限制](#真机接入计划与当前限制)
 - [常见问题](#常见问题)
@@ -299,6 +300,9 @@ conveyor-vision-sorter/
 │   ├── gpio_server.py
 │   ├── vision.py
 │   └── servo.py
+├── scripts/
+│   ├── export_onnx.py              # ONNX 导出（ultralytics / 通用 PyTorch）
+│   └── benchmark.py                # PyTorch 与 ONNX Runtime CPU 基准
 ├── tests/
 │   ├── test_sorting.py
 │   ├── test_servo_network.py
@@ -337,6 +341,67 @@ python -m compileall -q sorting tests main.py
 测试网络仅使用 `127.0.0.1` 和模拟对象，不访问设备主机。
 
 [GitHub Actions 工作流](.github/workflows/tests.yml) 为 Windows / Python 3.10、3.12 和 3.14 配置了离线测试、60 秒确定性场景与语法编译检查。每次推送的远端结果以仓库 Actions 页面为准。
+
+## 性能与部署
+
+[`sorting/vision.py`](sorting/vision.py) 的检测接口基于 ultralytics YOLO。本节补充模型侧的部署与性能工具：`scripts/export_onnx.py` 把权重导出为 ONNX，`scripts/benchmark.py` 对比 PyTorch 与 ONNX Runtime 的 CPU 推理延迟。两者服务于真机部署阶段，离线仿真、动画导出与自动化测试均不依赖它们。
+
+仓库仍未随附水果模型权重（`/models/` 被 `.gitignore` 排除）。下文实测使用 COCO 预训练参考权重 `yolov8n.pt` 验证工具链端到端可用；替换为 `models/fruit.pt` 后相同命令即可复现。
+
+### ONNX 导出
+
+```powershell
+# ultralytics 权重（对应 config.json 的 vision.weights）
+python scripts/export_onnx.py --weights models/fruit.pt
+
+# 通用 PyTorch 权重：state_dict + 模型工厂，batch 维导出为动态轴
+python scripts/export_onnx.py --weights runs/train/fruit.pth `
+  --model-factory mypkg.models:build_fruit_net --sample-input-shape 1,3,640,640
+```
+
+| 参数 | 默认值 | 含义 |
+|---|---:|---|
+| `--weights` | `models/fruit.pt` | 权重路径；ultralytics `.pt` 或通用 PyTorch 权重 |
+| `--output` | 同名 `.onnx` | 导出产物路径 |
+| `--imgsz` | `640` | ultralytics 路径的导出图像边长 |
+| `--static-batch` | 关闭 | 默认导出动态 batch 维，便于部署侧批处理 |
+| `--no-simplify` | 关闭 | 关闭 onnxslim 算子精简 |
+
+导出完成后脚本会用 onnxruntime CPU 后端做一次加载自检，打印输入/输出张量信息。产物为 fp32；INT8 量化属于后续部署优化。
+
+### CPU 推理基准
+
+```powershell
+python scripts/export_onnx.py --weights models/fruit.pt
+python scripts/benchmark.py --pytorch models/fruit.pt --onnx models/fruit.onnx
+```
+
+计时口径：预热 5 次后连续计时 30 次，统计均值 / P50 / P95 并折算单帧吞吐；`--warmup`、`--runs` 可调。测试图默认使用随附场景截图 `outputs/tracking.png`（缺失时按 `seed=7` 合成随机图）；提供 `--model-factory` 时切换为纯张量前向对比。结果同时打印终端表格并写入 `reports/benchmark.md`（该目录被 `.gitignore` 排除，仅保留在本地）。
+
+参考权重 `yolov8n` 的本机实测（Windows 11 / AMD Ryzen 9 8945HX / Python 3.12.10 / torch 2.14.1+cpu / onnxruntime 1.31.0，单帧端到端管线含预处理与 NMS）：
+
+| 后端 | 均值延迟 | P50 | P95 | 吞吐 |
+|---|---:|---:|---:|---:|
+| PyTorch（ultralytics） | 27.94 ms | 28.27 ms | 29.16 ms | 35.8 FPS |
+| ONNX Runtime CPU | 25.40 ms | 25.78 ms | 26.88 ms | 39.4 FPS（1.10x） |
+
+`yolov8n` 是最小规格检测模型，且 CPU 管线中预处理与后处理占比较高，因此 ONNX 收益相对温和；模型变大或改用纯张量前向口径时差距会更明显。两后端对同一测试图的检测框数量一致，用于确认导出行为一致。水果权重到位后应以实测数据为准。
+
+### 精度评估
+
+仓库当前没有标注数据集或验证集，导出前后的 mAP 对比暂不可测，故未附带评估脚本。拿到水果权重与验证集后可执行：
+
+```powershell
+yolo val task=detect model=models/fruit.pt data=fruit.yaml
+yolo val task=detect model=models/fruit.onnx data=fruit.yaml
+```
+
+### 部署路线
+
+- 当前交付：ONNX fp32 + 动态 batch，CPU 上以 onnxruntime 运行，依赖见 `requirements-vision.txt`。
+- TensorRT / GPU：`trtexec --onnx=fruit.onnx --fp16` 生成推理引擎；如需更激进优化可在导出时改用固定 batch。
+- 边缘设备：Jetson 走 TensorRT；树莓派、RK3588 等平台可评估 onnxruntime 的 NNAPI / RKNN 后端或 INT8 量化，并在目标机上重新实测延迟与精度。
+- 量化与算子精简属于后续工作，任何压缩手段落地前必须在目标硬件复核 mAP 损失。
 
 ## 已有 demo 的优化
 

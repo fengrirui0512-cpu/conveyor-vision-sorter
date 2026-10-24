@@ -29,6 +29,10 @@ Thumbs.db
 /models/
 *.log
 
+# Deployment artifacts and locally generated benchmark reports
+*.onnx
+/reports/
+
 # Publish only curated demonstration artifacts
 /outputs/*
 !/outputs/dynamic_sorting_demo.mp4

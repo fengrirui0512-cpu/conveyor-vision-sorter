@@ -2,5 +2,8 @@
 numpy>=1.24
 opencv-python>=4.8
 ultralytics>=8.3
+# ONNX deployment toolchain: export (onnxslim) and CPU inference benchmark.
+onnxruntime>=1.17
+onnxslim>=0.1
 # Use the supplied matching official fairino Python SDK on the robot Linux host.
 # RPi.GPIO belongs on the conveyor Raspberry Pi; do not install it on Windows.
