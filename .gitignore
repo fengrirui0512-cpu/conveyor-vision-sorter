@@ -32,6 +32,9 @@ Thumbs.db
 # Deployment artifacts and locally generated benchmark reports
 *.onnx
 /reports/
+/datasets/
+/runs/
+train_log.txt
 
 # Publish only curated demonstration artifacts
 /outputs/*
@@ -40,6 +43,8 @@ Thumbs.db
 !/outputs/animation_report.json
 !/outputs/scene_start.png
 !/outputs/tracking.png
+!/outputs/dataset_preview.png
+!/outputs/detected_scene.png
 !/outputs/infrared_reversal.png
 !/outputs/dynamic_pick.png
 !/outputs/placing.png

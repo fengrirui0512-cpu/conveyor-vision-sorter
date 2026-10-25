@@ -24,6 +24,7 @@ Conveyor Vision Sorter demonstrates moving-target tracking, predictive intercept
 - [配置与模块边界](#配置与模块边界)
 - [项目结构](#项目结构)
 - [测试与持续集成](#测试与持续集成)
+- [自有权重训练闭环](#自有权重训练闭环)
 - [性能与部署](#性能与部署)
 - [已有 demo 的优化](#已有-demo-的优化)
 - [真机接入计划与当前限制](#真机接入计划与当前限制)
@@ -43,6 +44,7 @@ Conveyor Vision Sorter demonstrates moving-target tracking, predictive intercept
 | 交互控制 | 暂停/继续、重新演示、重新随机布置、手动换向、急停及 1×/2× 播放 |
 | 媒体导出 | MP4、循环 GIF、阶段截图与 JSON 仿真报告 |
 | 设备接口 | Python HTTP、TCP、GPIO、RGB-D、SDK 伺服与调度框架；实机联调待后续开展 |
+| 自有权重 | 仿真渲染合成 YOLO 数据集 → 训练 → ONNX 导出 → 双后端闭环评测，一条命令复现（0.4.0） |
 
 ## 演示结果
 
@@ -330,11 +332,47 @@ python -m compileall -q sorting tests main.py
 
 [GitHub Actions 工作流](.github/workflows/tests.yml) 为 Windows / Python 3.10、3.12 和 3.14 配置了离线测试、60 秒确定性场景与语法编译检查。每次推送的远端结果以仓库 Actions 页面为准。
 
+## 自有权重训练闭环
+
+0.4.0 起仓库具备完整的数据→训练→导出→部署证据链。关键设计：**训练图像由真实 `Simulation` 状态经 `SceneRenderer` 渲染后裁剪传送带区域**，与演示截图同域同渲染器，标注框直接来自仿真真值——因此训练出的权重可以直接在 `outputs/tracking.png` 这类演示截图上工作（此前 COCO 参考权重在该域检出 0 框）。
+
+```powershell
+# ① 生成数据集（确定性：同一 seed 完全一致；train 240 / val 60 / 3018 框）
+python scripts/gen_dataset.py --preview outputs/dataset_preview.png
+
+# ② 训练（yolov8n 迁移，CPU 约 40 分钟，60 epochs 早停）
+python scripts/train_fruit.py --base models/yolov8n.pt   # 产出 models/fruit.pt + reports/train_report.md
+
+# ③ 导出与基准（复用既有工具）
+python scripts/export_onnx.py --weights models/fruit.pt
+python scripts/benchmark.py --pytorch models/fruit.pt --onnx models/fruit.onnx
+
+# ④ 全新场景闭环评测 + 可视化证据
+python scripts/eval_fruit.py
+```
+
+![数据集预览（真值框）](outputs/dataset_preview.png)
+
+本机实测（Windows 11 / Python 3.12.10 / torch 2.14.1+cpu）：
+
+| 指标 | 数值 |
+|---|---:|
+| 验证集 mAP@0.5 / mAP@0.5:0.95 | 0.9942 / 0.9746 |
+| 全新场景（seed 2024，训练未见）P / R / F1 | 0.989 / 1.000 / 0.995 |
+| ONNX 后端同指标 | 与 PyTorch 完全一致（93:93 框，差异 0） |
+| 演示截图 `tracking.png` 检出 | 13 框，最高置信度 0.964 |
+
+![检测可视化（青色=仿真真值，彩色=模型预测）](outputs/detected_scene.png)
+
+完整证据：[训练报告](docs/training-report.md) · [闭环评测报告](docs/eval-report.md) · [自有权重基准](docs/benchmark-report-own-weights.md)。权重本体仍在 `/models/`（gitignore 排除），一条命令即可确定性复现；`sorting/synthdata.py` 提供生成器 API，`tests/test_synthdata.py` 保证标签格式与确定性（8 项离线测试，无视觉依赖）。
+
+已知边界：训练域为渲染风格传送带场景，真实相机照片需要补充真实数据混合训练；HUD 左下角的小图标被有意保留为未标注难例（固定位置背景）。
+
 ## 性能与部署
 
 [`sorting/vision.py`](sorting/vision.py) 的检测接口基于 ultralytics YOLO。本节补充模型侧的部署与性能工具：`scripts/export_onnx.py` 把权重导出为 ONNX，`scripts/benchmark.py` 对比 PyTorch 与 ONNX Runtime 的 CPU 推理延迟。两者服务于真机部署阶段，离线仿真、动画导出与自动化测试均不依赖它们。
 
-仓库仍未随附水果模型权重（`/models/` 被 `.gitignore` 排除）。下文实测使用 COCO 预训练参考权重 `yolov8n.pt` 验证工具链端到端可用；替换为 `models/fruit.pt` 后相同命令即可复现。
+仓库不随附模型权重（`/models/` 被 `.gitignore` 排除），但可按上一节一条命令训练自有权重；也可先用 COCO 预训练参考权重 `yolov8n.pt` 验证工具链端到端可用。
 
 ### ONNX 导出
 
@@ -381,11 +419,10 @@ python scripts/benchmark.py --pytorch models/fruit.pt --onnx models/fruit.onnx
 
 ### 精度评估
 
-仓库当前没有标注数据集或验证集，导出前后的 mAP 对比暂不可测，故未附带评估脚本。拿到水果权重与验证集后可执行：
+合成数据集由 `scripts/gen_dataset.py` 生成（确定性 seed），训练与验证指标见 `scripts/train_fruit.py` 产出的 `reports/train_report.md`；跨后端与全新场景的闭环评测由 `scripts/eval_fruit.py` 完成（同类且 IoU ≥ 0.5 记 TP，输出 P/R/F1 与一致性检查）。拿到真实标注数据后可直接沿用同一套脚本：把 `fruit.yaml` 指向新数据集即可。
 
 ```powershell
-yolo val task=detect model=models/fruit.pt data=fruit.yaml
-yolo val task=detect model=models/fruit.onnx data=fruit.yaml
+yolo val task=detect model=models/fruit.onnx data=datasets/conveyor_fruits/fruit.yaml
 ```
 
 ### 部署路线

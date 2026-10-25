@@ -1,3 +1,21 @@
+# Changelog
+
+## 0.4.0 (2026-10-26)
+
+自有权重训练闭环：仿真数据 → 训练 → ONNX → 双后端评测，全链路一条命令复现。
+
+- 新增 `sorting/synthdata.py`：用真实 `Simulation` 状态经 `SceneRenderer` 渲染并裁剪
+  传送带区域，标注框来自仿真真值；光度扰动增强；确定性 seed；YOLO 格式输出与
+  manifest；数据集预览图生成。
+- 新增 `scripts/gen_dataset.py` / `scripts/train_fruit.py` / `scripts/eval_fruit.py`：
+  数据生成（240/60 张、3018 框）、yolov8n 迁移训练（CPU 60 epochs，mAP50 0.9942 /
+  mAP50-95 0.9746）、全新场景闭环评测（P 0.989 / R 1.000 / F1 0.995，PyTorch 与
+  ONNX 双后端 93:93 框零差异）+ 检测可视化证据图。
+- 训练域与演示截图同渲染器：自有权重在 `outputs/tracking.png` 检出 13 框
+  （COCO 参考权重在该域检出 0 框）。
+- 新增 8 项离线测试 `tests/test_synthdata.py`（无视觉依赖，CI 安全）。
+- README 新增"自有权重训练闭环"章节；证据报告入 `docs/`；版本 0.4.0。
+
 # 更新记录
 
 ## 0.3.2 — 2026-10-24
