@@ -5,7 +5,7 @@ from unittest.mock import Mock
 from sorting.belt import BeltController, Mode
 from sorting.devices import DeviceError, FairinoArm, RobotHTTP
 from sorting.simulation import Simulation
-from sorting.tracking import Detection, InterceptPlanner, Tracker
+from sorting.tracking import Detection, InterceptPlanner, PickPlan, Tracker
 
 
 class ConveyorTests(unittest.TestCase):
@@ -127,6 +127,38 @@ class TrackingTests(unittest.TestCase):
         tracker = Tracker()
         with self.assertRaises(ValueError):
             tracker.update([Detection("apple", math.nan, 1, 1)], 1, 1)
+
+    def test_detection_stamp_must_match_frame_stamp(self):
+        tracker = Tracker()
+        with self.assertRaises(ValueError):
+            tracker.update([Detection("apple", 100, 150, 0.05)], 0.04, 1)
+        self.assertEqual(tracker.last_stamp, -math.inf)
+
+    def test_nonfinite_confidence_is_rejected(self):
+        tracker = Tracker()
+        with self.assertRaises(ValueError):
+            tracker.update([Detection("apple", 100, 150, 0.04, math.inf)], 0.04, 1)
+
+    def test_valid_rejects_low_confidence_wrong_label_and_deviation(self):
+        tracker = self.make_tracker()
+        track = next(iter(tracker.tracks.values()))
+        planner = InterceptPlanner()
+        px, py = track.predict(track.stamp)
+        good = PickPlan(track.id, track.label, px, py, track.stamp, 1)
+        self.assertTrue(planner.valid(good, tracker.tracks, 0.30, 1))
+        # Low confidence must fail validation even at the exact contact point.
+        track.confidence = 0.5
+        self.assertFalse(planner.valid(good, tracker.tracks, 0.30, 1))
+        track.confidence = 0.99
+        wrong_label = PickPlan(track.id, "orange", px, py, track.stamp, 1)
+        self.assertFalse(planner.valid(wrong_label, tracker.tracks, 0.30, 1))
+        deviation = PickPlan(track.id, track.label, px+100, py, track.stamp, 1)
+        self.assertFalse(planner.valid(deviation, tracker.tracks, 0.30, 1))
+
+    def test_approach_target_requires_fresh_observations(self):
+        tracker = self.make_tracker()
+        planner = InterceptPlanner()
+        self.assertIsNone(planner.select_approach_target(tracker.tracks, 0.5, (500, 350)))
 
 
 class AdapterTests(unittest.TestCase):

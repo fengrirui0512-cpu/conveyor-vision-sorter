@@ -10,7 +10,7 @@ Conveyor Vision Sorter demonstrates moving-target tracking, predictive intercept
 
 ![动态传送带分拣场景](outputs/tracking.png)
 
-[完整 MP4 演示](outputs/dynamic_sorting_demo.mp4) · [循环 GIF](outputs/dynamic_sorting_demo.gif) · [仿真报告](outputs/animation_report.json) · [详细系统设计](docs/系统设计与demo优化.md) · [优化验证记录](docs/优化验证记录.md) · [更新记录](CHANGELOG.md)
+[完整 MP4 演示](outputs/dynamic_sorting_demo.mp4) · [循环 GIF](outputs/dynamic_sorting_demo.gif) · [仿真报告](outputs/animation_report.json) · [设计文档（总览）](DESIGN.md) · [详细系统设计](docs/系统设计与demo优化.md) · [优化验证记录](docs/优化验证记录.md) · [更新记录](CHANGELOG.md)
 
 ## 目录
 
@@ -274,6 +274,7 @@ Copy-Item -LiteralPath config.example.json -Destination config.json
 conveyor-vision-sorter/
 ├── main.py                         # 完整离线交互动画入口
 ├── README.md
+├── DESIGN.md                       # 设计总览：背景/架构/接口/数据流/边界与异常/测试
 ├── pyproject.toml                  # 安装元数据和可选依赖
 ├── CHANGELOG.md                    # 版本更新记录
 ├── requirements-simulation.txt
@@ -316,7 +317,7 @@ python -m unittest discover -s tests -v
 python -m compileall -q sorting tests main.py
 ```
 
-当前包含 **45 项测试**，其中一项遍历 **200 组参数场景**，覆盖：
+当前包含 **71 项测试**（其中 12 项在仅安装基础依赖时按条件跳过），其中一项遍历 **200 组参数场景**，覆盖：
 
 - 红外消抖、迎面端点换向、正反输出互锁、停止后反向启动互锁，以及目的端遮挡时禁止启动。
 - 普通停止、急停保持、双端遮挡、长时间遮挡和心跳丢失。
@@ -328,7 +329,14 @@ python -m compileall -q sorting tests main.py
 - 假 GPIO 的 TCP 回环通信、端点换向、心跳停止和退出清理。
 - 调度成功计数、换向恢复、急停禁止自动恢复与目标保留清理。
 
-测试网络仅使用 `127.0.0.1` 和模拟对象，不访问设备主机。
+测试网络仅使用 `127.0.0.1` 和模拟对象，不访问设备主机。各层次测试的职责与边界场景汇总见[设计文档](DESIGN.md)「测试策略」一节；`tests/test_vision.py` 通过注入假的 `cv2`/`numpy` 模块校验 RGB-D 时效与配准门控，不加载真实模型或打开摄像头。
+
+仅安装基础依赖（Pillow）时，媒体编码与合成数据测试会按条件自动跳过；完整覆盖需先安装动画可选依赖：
+
+```powershell
+python -m pip install -e ".[animation]"
+python -m unittest discover -s tests -v
+```
 
 [GitHub Actions 工作流](.github/workflows/tests.yml) 为 Windows / Python 3.10、3.12 和 3.14 配置了离线测试、60 秒确定性场景与语法编译检查。每次推送的远端结果以仓库 Actions 页面为准。
 

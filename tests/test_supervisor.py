@@ -76,6 +76,47 @@ class SupervisorTests(unittest.TestCase):
         self.assertIsNone(self.supervisor.reserved_id)
         self.stop.assert_called_once()
 
+    def test_update_belt_rejects_unknown_mode_and_missing_epoch(self):
+        with self.assertRaises(ValueError):
+            self.supervisor.update_belt({"mode": "unknown", "epoch": 1})
+        with self.assertRaises(ValueError):
+            self.supervisor.update_belt({"mode": "forward"})
+
+    def test_run_one_waits_for_belt_and_for_a_target(self):
+        with patch("sorting.supervisor.time.monotonic", return_value=10):
+            self.assertEqual(self.supervisor.run_one()["status"], "waiting_for_belt")
+            self.supervisor.update_belt({"mode": "forward", "epoch": 1}, 9.99)
+            self.assertEqual(self.supervisor.run_one()["status"], "waiting_for_target")
+
+    def test_stale_capture_is_discarded_even_when_epoch_matches(self):
+        with patch("sorting.supervisor.time.monotonic", return_value=10):
+            self.supervisor.update_belt({"mode": "forward", "epoch": 1}, 9.99)
+            accepted = self.supervisor.update_detections(
+                [Detection("apple", 400, 150, 9.0)], 9.0, 1)
+        self.assertFalse(accepted)
+
+    def test_recovery_flag_blocks_further_dispatch(self):
+        self.supervisor.requires_recovery = True
+        with self.assertRaises(RuntimeError):
+            self.supervisor.run_one()
+        self.factory.assert_not_called()
+
+    def test_possible_held_object_during_cancel_faults_system(self):
+        """A carrying cycle must never be cleared by an empty-jaw retreat."""
+        def abort(*args):
+            self.supervisor.update_belt({"mode": "reversing", "epoch": 2}, 10)
+            raise PickCancelled("belt motion epoch changed")
+
+        self.cycle.execute.side_effect = abort
+        self.cycle.carrying = True
+        with patch("sorting.supervisor.time.monotonic", return_value=10):
+            self.prepare()
+            with self.assertRaises(PickCancelled):
+                self.supervisor.run_one()
+        self.recover.assert_not_called()
+        self.stop.assert_called_once()
+        self.assertTrue(self.supervisor.requires_recovery)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,10 @@
-"""Tests for the synthetic dataset generator (no vision dependencies)."""
+"""Tests for the synthetic dataset generator (no vision dependencies).
 
+numpy is needed only for the photometric augmentation. When the animation
+extra is not installed, these checks are skipped instead of erroring out.
+"""
+
+import importlib.util
 import json
 import sys
 import tempfile
@@ -11,7 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sorting.synthdata import (BELT_CROP, CLASS_IDS, CLASSES, generate_dataset,
                                make_renderer, preview_grid, render_sample)
 
+HAS_NUMPY = importlib.util.find_spec("numpy") is not None
 
+
+@unittest.skipUnless(HAS_NUMPY, "install the animation extra for dataset checks")
 class RenderSampleTests(unittest.TestCase):
     def test_render_returns_crop_with_valid_boxes(self):
         import random
@@ -38,6 +46,7 @@ class RenderSampleTests(unittest.TestCase):
         self.assertEqual(first[0].size, second[0].size)
 
 
+@unittest.skipUnless(HAS_NUMPY, "install the animation extra for dataset checks")
 class DatasetTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
