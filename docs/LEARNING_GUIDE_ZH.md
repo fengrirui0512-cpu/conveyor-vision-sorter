@@ -1,0 +1,277 @@
+# FR5 三维分拣项目学习手册
+
+更新：2026-12-11。建议先看演示，再按本文顺序学习；不必先读完所有源码。
+
+## 1. 先知道交付了什么
+
+本仓库基于 [XiaoMa-77/conveyor-vision-sorter](https://github.com/XiaoMa-77/conveyor-vision-sorter) 扩展。
+原项目提供二维水果分拣、检测/跟踪、预测与双向传送带状态机。本次新增 FR5 V6 三维模型、教学夹爪、逆运动学、实际关节伺服、静态和动态抓放、落箱确认、异常恢复、报告及媒体导出。
+
+当前完成的是**离线三维分拣闭环**。默认没有连接真实相机、GPIO 或机械臂，没有调用 YOLO。原来的 `python main.py` 继续用于二维演示；新的三维入口是 `python -m sorting.fr5_sorting`。
+
+| 模块 | 当前采用的模型 | 不能据此证明的能力 |
+|---|---|---|
+| FR5 | 官方标准 FR5 V6 URDF/STL，关节物理伺服 | 具体实物已标定、真实电机控制性能 |
+| 相机 | 从场景生成带噪声、延迟的合成观测 | 真实图像识别精度、遮挡鲁棒性 |
+| 传送带 | 按指定速度搬运物体的无滑移运动学模型 | 皮带惯性、摩擦、滚动与打滑 |
+| 夹爪 | 自建平行夹爪；闭合且足够接近后启用辅助焊接约束 | 靠摩擦力稳定夹住真实水果 |
+| 放置 | 解除约束后通过重力/接触落箱，位置与速度满足条件才计数 | 所有箱位、所有形状都可可靠放置 |
+
+MuJoCo 负责关节和释放后物体的物理计算。控制器负责“接近哪个点、何时闭爪、何时释放”。不要把“有物理引擎”等同于每个环节都是真实物理。
+
+## 2. 在当前电脑上启动
+
+在 VS Code 打开仓库文件夹，并新建终端：
+
+```bash
+cd ~/project_6/conveyor-vision-sorter
+source .venv/bin/activate
+python -m sorting.fr5_sorting --software-rendering
+```
+
+程序自动开始。先点击三维窗口，再使用按键：
+
+| 按键 | 行为 |
+|---|---|
+| `P` | 暂停/继续整个仿真时钟 |
+| `V` | 手动请求传送带换向，仍遵守关闭互锁 |
+| `E` | 急停保持，冻结离线场景，不能靠 `P` 恢复 |
+| `R` | 重建当前种子对应的初始场景，清空统计并重新开始 |
+| 鼠标左键拖动、滚轮 | 改变视角、缩放 |
+| 关闭窗口 | 退出，并保存 JSON 报告 |
+
+阶段与统计显示在启动程序的终端中，英文阶段名的含义见第 5 节；导出视频附有中文状态栏。完成后窗口保留结果，可按 `R` 再次运行。报告默认在 `.runtime/fr5/sorting_report.json`。
+
+`--software-rendering` 对当前进程启用 Mesa 软件渲染，适配本机 NVIDIA/Wayland 环境，不会修改系统驱动。在 OpenGL 正常的其他电脑上可以不加。
+
+## 3. 在另一台 Linux 电脑上重建
+
+```bash
+git clone https://github.com/fengrirui0512-cpu/conveyor-vision-sorter.git
+cd conveyor-vision-sorter
+git switch feature/fr5-mujoco
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[animation]"
+python -m pip install -r requirements-mujoco.txt
+python scripts/prepare_fr5.py
+python -m sorting.fr5_sorting --software-rendering
+```
+
+这里明确切换到开发分支，因为三维功能首先上传到 `feature/fr5-mujoco`，主分支在 PR 合并前可能仍是原版本。若已合并到主分支，可直接使用 `main`。
+
+需要 Python 3.10+。模型下载需要访问 GitHub 的原始文件服务。MuJoCo 从官方 Python 包安装，不需要单独安装 ROS2。若系统 Python 不含 `venv` 或 Tkinter，按操作系统和 Python 来源安装对应组件；纯三维无窗口验收不依赖 Tkinter。
+
+不要把 `.venv` 上传 GitHub：它是本机环境，其他电脑应按依赖文件重新安装。
+
+### 解释器是什么
+
+`.venv/bin/python` 是这个项目的 Python 解释器。`source .venv/bin/activate` 让当前终端优先使用它。VS Code 的“Python: 选择解释器”则让编辑器、调试器和代码检查也使用它。两处设置相关，但彼此独立。
+
+检查当前环境：
+
+```bash
+python -c "import sys; print(sys.executable)"
+python -c "import mujoco; print(mujoco.__version__)"
+```
+
+## 4. 建议先试的五个实验
+
+每条命令都在仓库根目录、已激活的环境中执行。
+
+### 实验 A：只观察关节
+
+```bash
+python -m sorting.fr5_sim --demo --software-rendering
+```
+
+按 `1`～`6` 选关节，按 `=`/`-` 改变目标角，`R` 回初始姿态，`D` 自动演示，`P` 暂停。理解“关节角”控制以后，再看笛卡尔坐标。
+
+### 实验 B：抓静止水果
+
+```bash
+python -m sorting.fr5_sorting --static --count 2 --software-rendering
+```
+
+验收：苹果和橙子分别入箱，机械臂复位。此时传送带不动，可以专注看抓放顺序。
+
+### 实验 C：抓运动水果
+
+```bash
+python -m sorting.fr5_sorting --seed 7 --count 5 --speed 0.025 --software-rendering
+```
+
+`speed` 的单位为米/秒：0.025 m/s 等于 25 mm/s。`seed` 控制布局和噪声；同样参数应得到可重复结果。当前支持 2～6 个物体、`0 < speed <= 0.06`，该参数范围不代表所有连续参数组合都已经穷举验收。
+
+### 实验 D：不打开窗口自动验收
+
+```bash
+python -m sorting.fr5_sorting --headless --seconds 120 --report .runtime/fr5/my-report.json
+python scripts/validate_fr5.py
+```
+
+第一条运行一个场景，提前完成就结束。120 秒指仿真时间，不是必须等待 120 秒。未完成或异常时程序返回非零退出码，便于自动化发现问题。
+
+### 实验 E：导出演示视频
+
+```bash
+python scripts/export_fr5_demo.py --software-rendering
+```
+
+输出目录 `.runtime/fr5/demo/` 中有 MP4、开始/抓取/放置/结束截图和报告。视频为 960×720、20 FPS，结尾保留 3 秒。
+
+## 5. 一次抓取怎样发生
+
+```mermaid
+flowchart LR
+    A[合成检测] --> B[关联目标并估计速度]
+    B --> C[安全高度跟随]
+    C --> D[检查换向时间窗口]
+    D --> E[下降并闭爪]
+    E --> F[确认距离和夹爪位置]
+    F --> G[辅助约束夹持并抬升]
+    G --> H[搬运到分类箱]
+    H --> I[张爪解除约束]
+    I --> J[确认实际落箱]
+    J --> K[撤离和复位]
+```
+
+| 代码阶段 | 含义 | 进入下一阶段的主要条件 |
+|---|---|---|
+| `idle` | 等待合格目标 | 类别正确，观测足够新且连续命中 |
+| `approach` | 高处跟随 | 末端对齐，运动状态稳定，换向窗口足够 |
+| `descend` | 下降 | 实际 TCP 接近目标，且运动版本未失效 |
+| `close` | 闭爪确认 | 实际夹爪位置满足条件，水果距离 TCP ≤12 mm |
+| `lift` | 抬升并向内收 | 避免远端垂直抬升超出可达范围 |
+| `transfer` / `lower` | 搬运并下降到箱口 | 实际 TCP 到达阶段目标附近 |
+| `release` | 张爪释放 | 实际夹爪张开后解除约束 |
+| `retreat` / `return` | 抬升撤离、复位 | 回到待机位置 |
+| `recover` | 抓取取消后的恢复 | 先安全抬升，再回待机位置重新选择 |
+
+任务被选中不代表一定抓取。若下降/闭爪过程中传送带换向，原预测失效，应取消；已经夹住并抬起的水果继续搬运。
+
+## 6. 三个最关键的技术概念
+
+### 坐标、单位和 TCP
+
+三维场景以 FR5 基座为参考，使用米、弧度和仿真秒。旧跟踪器使用毫米，因此新入口在合成观测处乘 1000，机械臂命令处除 1000。
+
+TCP 是夹爪工具的工作参考点，本项目位于夹爪两指之间。腕部参考原点与 TCP 不相同；本次先根据模型给教学夹爪加固定偏移，没有做真实工具标定。
+
+### 逆运动学与实际执行
+
+正运动学：给六个关节角，计算 TCP 在哪里。逆运动学：给 TCP 目标位置，寻找六个关节角。
+
+`fr5_ik.py` 使用雅可比和阻尼最小二乘：
+
+```text
+Δq = Jᵀ (J Jᵀ + λ² I)⁻¹ e
+```
+
+其中 `e` 包含位置和姿态误差，`J` 描述关节变化怎样影响末端。阻尼减轻奇异位置附近数值不稳定。计算使用独立的临时数据，不会为了求解而把正在运行的机械臂瞬移。
+
+求得的关节角被送给位置伺服，目标变化率限制为 1 rad/s；MuJoCo 再计算真实模拟关节如何运动。代码判断阶段完成时检查实际 TCP，不能只看命令已发出。
+
+### 时间戳与 epoch
+
+检测约每 40 ms 产生一次，再延迟 40 ms 交给跟踪器；预测使用采集时间戳，不能把旧图像当作当前状态。
+
+传送带启动、停止或换向会改变 `epoch`，相当于运动条件的版本号。抓取计划记录它；执行前发现版本不同，就说明原预测已经过期。
+
+## 7. 从哪里读代码
+
+| 推荐顺序 | 文件 | 重点 |
+|---|---|---|
+| 1 | `sorting/fr5_scene.py` | 物体、箱位、夹爪结构，理解场景尺度 |
+| 2 | `sorting/fr5_sorting.py` | `step`、`_control`、`_attach`、`_check_bins` |
+| 3 | `sorting/tracking.py` | `Detection`、`Track.predict`、关联与速度估计 |
+| 4 | `sorting/belt.py` | 双向状态机、互锁、故障保持 |
+| 5 | `sorting/fr5_ik.py` | 雅可比、位置/姿态误差与关节限位 |
+| 6 | `scripts/prepare_fr5.py` | 官方模型来源、固定版本与转换 |
+| 7 | `tests/test_fr5_sorting.py` | 正常流程与失败情形怎样验收 |
+| 8 | `scripts/validate_fr5.py` | 参数矩阵和机器可读报告 |
+
+完整历史和实际遇到的问题见 [操作与开发记录](FR5_WORKLOG.md)。
+
+## 8. Git 和 GitHub：这次操作对应什么
+
+| 概念 | 含义 | 对本项目的作用 |
+|---|---|---|
+| Fork | GitHub 上复制并保留来源关系 | 你的仓库基于朋友的项目 |
+| clone | 下载仓库与历史到本机 | 在电脑上修改和运行 |
+| branch | 独立开发路线 | 当前使用 `feature/fr5-mujoco` |
+| add | 选择哪些改动进入下一次存档 | 只选择本次功能文件 |
+| commit | 在本机保存一个版本 | 便于回看、比较和恢复 |
+| push | 将已有提交上传 GitHub | 备份并让朋友看到 |
+| PR | 提议合并分支，并展示差异与测试 | 双方共同检查成果 |
+
+提交署名与邮箱是版本记录的作者信息，不是登录密码。当前仓库使用你的 GitHub 署名与隐私邮箱，仅对本仓库生效。
+
+常用的只读检查：
+
+```bash
+git status
+git diff
+git log --oneline -8
+git remote -v
+```
+
+做完一个小功能后的正常流程（将文件名替换为本次实际修改）：
+
+```bash
+git add sorting/fr5_sorting.py
+git diff --cached
+git commit -m "说明本次修改"
+git push -u origin feature/fr5-mujoco
+```
+
+不要直接使用 `git add .` 收入不明修改，也不要随意执行 `git reset --hard`。PR 在**你的仓库内部**从开发分支合并到 `main`，不必提交给朋友原仓库。
+
+## 9. 两个人怎样继续合作
+
+你主要维护机械臂、三维世界、IK 与执行反馈；朋友主要维护检测、跟踪、传送带与目标调度。两人共同维护接口和验收。
+
+后续接真实视觉时，朋友提供“类别、位置、置信度、采集时间”，转换成现有 `Detection`。先统一基座坐标、毫米/米转换、相机外参和仿真/真实时钟；不要直接把像素坐标送进机械臂。
+
+建议各开功能分支，小功能完成后提交 PR，让另一人看差异和测试；保持 `main` 可运行。不要两个人同时重写同一个大文件。若要把视觉线程与仿真进程分开，再增加消息适配层。
+
+原来二维渲染生成的水果权重只证明在对应二维图像域的效果，不能假定在 MuJoCo 三维画面上仍准确。接 YOLO 时需要三维截图数据、独立验证集及识别失败测试。
+
+## 10. 两周回顾学习计划
+
+每天约 45～90 分钟，以能亲自复现为标准。
+
+| 天数 | 内容 | 你应独立完成的练习 |
+|---|---|---|
+| 1 | 环境、解释器、目录 | 关闭终端后重新激活并启动三维演示 |
+| 2 | Git 基础 | 找到字体修复提交，解释 commit 与 push 的差别 |
+| 3 | FR5 关节 | 单独运动六个关节，说出限位的作用 |
+| 4 | 场景坐标 | 找到箱位配置，画出基座、传送带和箱子的位置 |
+| 5 | 正/逆运动学 | 解释“输入目标坐标”和“输入关节角”的区别 |
+| 6 | 静态抓放 | 用两个水果复现，列出每个阶段 |
+| 7 | 时间与预测 | 将 25 mm/s 换算成 m/s，计算 100 ms 的位移 |
+| 8 | 跟踪 | 找到 track ID 的产生位置，解释它不是物体真值 ID |
+| 9 | 换向 | 在下降时按 V，观察取消和恢复 |
+| 10 | 急停 | 按 E，确认 P 不能解除；再用 R 重建 |
+| 11 | 报告 | 读取 sorted、picks、epoch、warnings 等字段 |
+| 12 | 自动测试 | 跑一个测试文件，解释每个断言验证什么 |
+| 13 | 小修改与 PR | 在新分支修改一个文档，提交后创建 PR |
+| 14 | 项目说明 | 不看源码，向朋友讲清数据流、分工和简化边界 |
+
+## 11. 故障排查
+
+| 现象 | 首先检查 |
+|---|---|
+| `No module named mujoco` | 激活 `.venv`，在同一解释器安装 `requirements-mujoco.txt` |
+| 模型尚未准备 | 执行 `python scripts/prepare_fr5.py`，检查网络 |
+| GLX / Wayland 窗口错误 | 加 `--software-rendering`；服务器先跑 `--headless` |
+| 中文变方框 | 安装中文字体；Linux 代码优先寻找文泉驿/Noto CJK |
+| 程序完成却看不到 GitHub 新文件 | 检查网页分支是否为 `feature/fr5-mujoco`，以及是否已 push |
+| 测试中 FR5 项跳过 | 检查 MuJoCo 是否安装、模型是否已准备；跳过不等于通过 |
+| 分拣没有完成 | 查看报告的 stage、events、IK 失败、取消原因与 lost 物体，不能仅延长时长掩盖问题 |
+
+## 12. 后续扩展路线
+
+本次离线闭环完成后，再按需要选择：真实接触夹持 → 三维图像检测 → 更复杂的碰撞规划 → ROS2 消息接口 → 真机标定与联调。ROS2 和真实设备连接尚未在本次实现。
+
+官方参考：[MuJoCo Python](https://mujoco.readthedocs.io/en/stable/python.html)、[MuJoCo MJCF](https://mujoco.readthedocs.io/en/stable/XMLreference.html)、[法奥 ROS2 模型库](https://github.com/FAIR-INNOVATION/frcobot_ros2)。

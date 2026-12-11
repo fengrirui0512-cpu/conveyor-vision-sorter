@@ -1,0 +1,46 @@
+name: FR5 MuJoCo acceptance
+
+on:
+  push:
+    branches: [main, feature/fr5-mujoco]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fr5-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements-mujoco.txt
+      - name: Install offline dependencies
+        run: |
+          python -m pip install -e ".[animation]"
+          python -m pip install -r requirements-mujoco.txt
+      - name: Fetch pinned official FR5 assets into temporary local cache
+        run: python scripts/prepare_fr5.py
+      - name: Run original and FR5 regression tests
+        run: python -m unittest discover -s tests -v
+      - name: Run multi-seed sorting acceptance matrix
+        run: python scripts/validate_fr5.py --output fr5-validation.json --summary fr5-summary.json
+      - name: Compile sources
+        run: python -m compileall -q sorting scripts tests main.py
+      - name: Save textual validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fr5-validation
+          path: |
+            fr5-validation.json
+            fr5-summary.json
+          if-no-files-found: warn
+          retention-days: 14
