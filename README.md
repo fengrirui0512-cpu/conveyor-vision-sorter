@@ -1,5 +1,7 @@
 # Conveyor Vision Sorter
 
+新增开发模块：[FR5 MuJoCo 三维仿真与六关节控制（第一阶段）](docs/FR5_MUJOCO.md)。该入口独立于下述二维演示。
+
 **面向双向传送带的 Python 动态水果分拣仿真与完整动画演示。**
 
 Conveyor Vision Sorter demonstrates moving-target tracking, predictive interception, infrared-triggered conveyor reversal, and class-specific robotic pick-and-place in a fully offline scene.
