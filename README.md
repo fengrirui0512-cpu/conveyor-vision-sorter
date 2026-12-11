@@ -1,6 +1,41 @@
 # Conveyor Vision Sorter
 
-新增开发模块：[FR5 MuJoCo 三维仿真与六关节控制（第一阶段）](docs/FR5_MUJOCO.md)。该入口独立于下述二维演示。
+本 Fork 基于 [XiaoMa-77/conveyor-vision-sorter](https://github.com/XiaoMa-77/conveyor-vision-sorter) 扩展，保留原作者与 MIT 许可。新增标准 FR5 V6 的 MuJoCo 三维分拣：教学夹爪、逆运动学、关节伺服、动态抓取、双向传送带、分类落箱与异常恢复。
+
+## FR5 三维分拣与学习入口
+
+- [中文学习手册：启动、原理、Git 与两周学习计划](docs/LEARNING_GUIDE_ZH.md)
+- [开发与操作记录：实际步骤、故障排查与验收](docs/FR5_WORKLOG.md)
+- [第一阶段：模型与六关节控制](docs/FR5_MUJOCO.md)
+- [16 场景验收摘要](docs/fr5_acceptance.json)
+
+Linux 首次准备，在本仓库根目录执行：
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[animation]"
+python -m pip install -r requirements-mujoco.txt
+python scripts/prepare_fr5.py
+python -m sorting.fr5_sorting --software-rendering
+```
+
+模型准备后，每次只需激活环境并执行最后一条。`P` 暂停、`V` 换向、`E` 急停保持、`R` 重建场景。`--software-rendering` 用于 Linux OpenGL 兼容，其他环境可按需省略。
+
+无窗口验收、静态抓放及视频导出：
+
+```bash
+python -m sorting.fr5_sorting --headless
+python -m sorting.fr5_sorting --static --count 2 --software-rendering
+python scripts/validate_fr5.py
+python scripts/export_fr5_demo.py --software-rendering
+```
+
+本次本地验收：**84 项测试通过，16/16 个选定场景通过**。完整操作与参数范围见手册。三维功能位于 `feature/fr5-mujoco` 开发分支，主分支是否已包含以 PR 合并状态为准。
+
+**仿真边界：合成检测、运动学无滑移传送带、距离/闭爪条件触发的辅助约束夹持；释放后按实际物理落箱计数。未接 ROS2、真实视觉或真机，不作为实机性能指标。** 官方 FR5 资产通过固定版本脚本下载到本地 `.runtime`，不随仓库重新分发。原来的二维权重不视为三维识别验证。
+
+## 原项目二维演示说明
 
 **面向双向传送带的 Python 动态水果分拣仿真与完整动画演示。**
 
