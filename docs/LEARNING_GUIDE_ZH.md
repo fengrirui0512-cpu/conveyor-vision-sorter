@@ -1,6 +1,6 @@
 # FR5 三维分拣项目学习手册
 
-更新：2026-12-11。建议先看演示，再按本文顺序学习；不必先读完所有源码。
+2026-12-12 更新。建议先看演示，再按本文顺序学习。
 
 ## 1. 先知道交付了什么
 
@@ -12,7 +12,7 @@
 | 模块 | 当前采用的模型 | 不能据此证明的能力 |
 |---|---|---|
 | FR5 | 官方标准 FR5 V6 URDF/STL，关节物理伺服 | 具体实物已标定、真实电机控制性能 |
-| 相机 | 默认使用合成观测，可切换到 MuJoCo 相机 RGB 像素检测 | 真实相机识别精度 |
+| 相机 | 默认使用合成观测，可切换到 RGB、YOLO 或 ROS 2 联合仿真 | 真实相机识别精度 |
 | 传送带 | 按指定速度搬运物体的无滑移运动学模型 | 皮带惯性、摩擦、滚动与打滑 |
 | 夹爪 | 自建平行夹爪，支持辅助约束与双指接触两种模式 | 靠摩擦力稳定夹住真实水果 |
 | 放置 | 解除约束后通过重力/接触落箱，位置与速度满足条件才计数 | 所有箱位、所有形状都可可靠放置 |
@@ -389,8 +389,89 @@ FR5_YOLO_TEST=1 FR5_DEVICE=0 MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 \
 
 三组均无抓空、掉落或求解器警告。详见[训练与分拣验收记录](fr5_yolo_results.json)。场景均使用固定机位、相同材质、球形水果和蓝色方块，结果只说明当前仿真条件下的表现。真实相机需要独立采集、标定和验证。
 
-## 14. 后续扩展路线
+## 14. ROS 2 联合仿真
 
-完成相机检测后，可继续试验不同光照和果形，建立跨环境测试集，再接入碰撞规划和 ROS2 消息接口。
+### 本机启动
+
+在 VS Code 新开一个终端。已有上一章训练好的权重时，直接执行下面三行。启动文件会选择两个 Python 环境，无需手动激活。
+
+```bash
+cd ~/project_6/conveyor-vision-sorter
+source /opt/ros/lyrical/setup.bash
+ros2 launch ros2/fr5.launch.py device:=0
+```
+
+`device:=0` 使用第一张 NVIDIA 显卡，省略时默认使用 CPU。等待六个节点发现彼此并加载模型。点击三维画面后按 `P` 暂停或继续，`V` 换向，`E` 急停保持，`R` 重建场景。结束后关闭窗口，查看 `.runtime/fr5/ros2.json`。任一节点退出都会触发整组关闭。
+
+### 一边看机械臂，一边看检测框
+
+保持第一个终端运行，在第二个终端执行。两个终端要使用相同的 ROS 域。可在第一轮结束后按 `R` 重新播放。
+
+```bash
+source /opt/ros/lyrical/setup.bash
+export ROS_DOMAIN_ID=47 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 node list --no-daemon --spin-time 1
+ros2 topic list -t --no-daemon --spin-time 1
+ros2 run rqt_image_view rqt_image_view
+```
+
+在下拉菜单选择 `/fr5/image_detected` 看 YOLO 框，选择 `/fr5/image_raw` 对照原图。带框图只在有订阅者时绘制，展示投影和尺寸筛选前的检测结果。若已暂停，按 `P` 恢复出图。新终端需要重新执行上面的 source 和 export。
+
+关闭图像工具后，也可以逐条查看消息。为了看见规划请求，可在启动后或重置时执行。
+
+```bash
+ros2 topic echo /fr5/tracks --once --no-daemon
+ros2 topic echo /fr5/pick_plan --once --no-daemon
+ros2 topic echo /fr5/joint_states --once --no-daemon
+ros2 topic echo /clock --once --no-daemon
+```
+
+### 六个节点如何协作
+
+| 节点 | 接收 | 工作和输出 |
+|---|---|---|
+| `/fr5/simulation` | 检测、轨迹、计划和关节目标 | 唯一推进物理时间的节点，维护夹爪、换向与分拣状态，发布场景、实际关节状态及仿真时钟 |
+| `/fr5/camera` | `scene` | 按场景关节位置重建相机视图，发布 480×272 的 `image_raw` |
+| `/fr5/yolo` | `image_raw` | 用第 13 节的模型识别三类物体，发布 `detections` 和可选的 `image_detected` |
+| `/fr5/tracker` | `observations` | 将框中心投影至带面，按类别和位置关联，发布 `tracks`，位置单位为毫米 |
+| `/fr5/planner` | `planning_request` | 选择可抓取的水果，预测接触时刻与位置，发布 `pick_plan` |
+| `/fr5/controller` | `tcp_target` | 接收以米表示的末端目标，计算逆运动学，发布六轴 `joint_target`，单位为弧度 |
+
+表中相对话题名都加 `/fr5/` 前缀。图像使用 `sensor_msgs/Image`，`/fr5/joint_states` 使用 `sensor_msgs/JointState`，包括六个旋转关节和两个夹爪滑动关节。`/clock` 使用 `rosgraph_msgs/Clock`。其余消息用 `std_msgs/String` 承载 JSON，便于用终端读出。相机接收场景姿态来渲染，YOLO 只接收像素。
+
+仿真每 40 毫秒采一帧，每 20 毫秒更新控制，均按仿真时间计算。仿真节点等待话题和序号都匹配的回复，再推进物理。检测延迟 40 毫秒后送给跟踪器，换向后丢弃旧运动状态下拍摄的帧。因此报告中的 `processed` 可以小于 `frames`。首次请求最多等 30 秒，后续最多 5 秒，超时停止。推理耗时会影响实际播放速度。这个实验验证离线协作，未连接真机，也未验证实时控制性能。
+
+### 新电脑准备
+
+本机实测 Ubuntu 26.04、ROS 2 Lyrical 桌面环境。ROS 节点使用系统 Python 3.14 创建的 `.venv`，需能加载 `rclpy`、`std_msgs`、`sensor_msgs` 和 `rosgraph_msgs`。同一仓库的 `.venv-fr5` 使用 Python 3.11，独立运行 PyTorch 推理，通过本地管道向 YOLO 节点返回框。开发分支为 `feature/fr5-ros2`。启动文件直接从源码运行，不需要 colcon 编译。
+
+1. 准备 ROS 2 Lyrical、Mesa EGL 和第 3 节的三维环境。用系统解释器执行 `/usr/bin/python3 -m venv .venv`，再用 `.venv/bin/python -m pip install -e ".[animation]" -r requirements-mujoco.txt` 和 `.venv/bin/python scripts/prepare_fr5.py` 准备场景。
+2. 按第 13 节创建 `.venv-fr5` 并生成 `models/fr5-yolo11n.pt`。新克隆不包含数据集、权重或官方机械臂网格。已有这些文件时无需重新训练。
+3. 在仓库根目录新开终端，执行本节开头的命令。若 `rclpy` 无法导入，检查 ROS 环境是否已加载以及 `.venv/bin/python -V` 和 `/usr/bin/python3 -V` 是否一致。遇到同名节点冲突，可给启动命令加 `domain:=48` 并在观察终端改用 `ROS_DOMAIN_ID=48`。
+
+### 无窗口验收
+
+在已加载 ROS 2 的仓库根目录逐条运行。测试默认用独立域 49。无显卡时将设备参数和 `FR5_DEVICE` 都改为 `cpu`。
+
+```bash
+ros2 launch ros2/fr5.launch.py headless:=true device:=0 report:=.runtime/fr5/ros2-default.json
+ros2 launch ros2/fr5.launch.py headless:=true device:=0 seed:=12 speed:=0.035 report:=.runtime/fr5/ros2-fast.json
+ros2 launch ros2/fr5.launch.py headless:=true device:=0 static:=true count:=2 report:=.runtime/fr5/ros2-static.json
+FR5_ROS_TEST=1 FR5_DEVICE=0 .venv/bin/python -m unittest discover -s tests -p test_fr5_ros.py -v
+```
+
+查看本次新生成的 JSON，确认 `vision` 为 `ros2-yolo`、`complete` 为 true、`camera_metrics.ros_replies` 四类计数均大于零。用 `sorted` 核对入箱数，检查杂物的 `state` 仍为 `belt`。示例数据见[联合仿真验收记录](fr5_ros2_results.json)。
+
+| 场景 | 相机帧数 | 换向 | 苹果和橙子入箱 | 仿真秒 |
+|---|---:|---:|---:|---:|
+| 默认动态 | 1,065 | 5 | 2 + 2 | 42.562 |
+| 加速动态 | 909 | 6 | 2 + 2 | 36.322 |
+| 静态 | 450 | 0 | 1 + 1 | 17.962 |
+
+建议先读 [启动文件](../ros2/fr5.launch.py)，再对照 [节点实现](../sorting/fr5_ros.py) 中的 `CHANNELS` 看每一次请求和回复，最后读 [抓取状态机](../sorting/fr5_sorting.py) 的 `_observe` 与 `_control`。
+
+## 15. 后续扩展路线
+
+完成相机检测后，可继续试验不同光照和果形，建立跨环境测试集，再接入碰撞规划并为 ROS 2 定义专用消息。
 
 官方参考：[MuJoCo Python](https://mujoco.readthedocs.io/en/stable/python.html)、[MuJoCo MJCF](https://mujoco.readthedocs.io/en/stable/XMLreference.html)、[法奥 ROS2 模型库](https://github.com/FAIR-INNOVATION/frcobot_ros2)。

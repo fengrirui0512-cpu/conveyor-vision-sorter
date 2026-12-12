@@ -28,6 +28,19 @@ SAFE_Z = 0.45
 APPROACH_Z = 0.34
 
 
+class FR5Planner(InterceptPlanner):
+    @staticmethod
+    def predict(track, stamp, velocity):
+        if velocity is None:
+            return track.predict(stamp)
+        # The belt velocity limits drift from a partially obscured silhouette.
+        return track.x + velocity*(stamp-track.stamp), track.y
+
+    def intercept(self, track, stamp, epoch, velocity):
+        x, y = self.predict(track, stamp, velocity)
+        return PickPlan(track.id, track.label, x, y, stamp, epoch, track.z)
+
+
 class SortingSimulation:
     def __init__(self, seed=7, count=5, speed=0.025, static=False,
                  grasp_mode="assisted", friction=1.5, jaw_force=8.0, *, vision="synthetic",
@@ -66,7 +79,7 @@ class SortingSimulation:
         if not static:
             self.belt.start(1, 0)
         self.tracker = Tracker(gate=45, ttl=0.25)
-        self.planner = InterceptPlanner(xmin=-650 if static else -600, xmax=-300,
+        self.planner = FR5Planner(xmin=-650 if static else -600, xmax=-300,
                                         ymin=BELT_Y[0]*1000, ymax=BELT_Y[1]*1000,
                                         arm_speed=300, max_age=0.16)
         self.random = random.Random(seed+100)
@@ -199,15 +212,12 @@ class SortingSimulation:
         track = self.tracker.tracks.get(self.track_id)
         if track is None or track.label != self.label or self.data.time-track.stamp > 0.25:
             return None
-        x, y = self._predict_pick(track, self.data.time+0.10)
+        x, y = self.planner.predict(track, self.data.time+0.10, self.camera_velocity)
         return np.array([x/1000, y/1000, track.z/1000])
 
-    def _predict_pick(self, track, stamp):
-        if self.camera is not None:
-            # Camera silhouettes can shift as the arm approaches. The known
-            # no-slip belt speed prevents that bias from becoming lateral drift.
-            return track.x + 1000*self.belt.direction*self.speed*(stamp-track.stamp), track.y
-        return track.predict(stamp)
+    @property
+    def camera_velocity(self):
+        return 1000*self.belt.direction*self.speed if self.camera is not None else None
 
     def _command(self, position):
         self.target_tcp = np.array(position, dtype=float)
@@ -327,8 +337,8 @@ class SortingSimulation:
                 track = self.tracker.tracks[self.track_id]
                 if (stable and self.planner.eligible(track, now) and self._horizon() > 1.2
                         and np.linalg.norm(self.tcp-target) < 0.012):
-                    x, y = self._predict_pick(track, now+0.9)
-                    self.plan = PickPlan(track.id, track.label, x, y, now+0.9, self.belt.epoch, track.z)
+                    self.plan = self.planner.intercept(
+                        track, now+0.9, self.belt.epoch, self.camera_velocity)
                     self.enter("descend")
             elif self.stage == "descend":
                 q = min(1, (now-self.stage_at)/0.65)
@@ -459,7 +469,7 @@ class SortingSimulation:
                 "worst_robot_contact": self.worst_robot_contact,
                 "warnings": sum(w.number for w in self.data.warning), "estopped": self.estopped,
                 "scope": {"observations": ("MuJoCo RGB, YOLO and calibrated belt plane, delayed 40ms"
-                                           if self.vision == "yolo" else
+                                           if self.vision in ("yolo", "ros2-yolo") else
                                            "MuJoCo RGB, color components and calibrated belt plane, delayed 40ms"
                                            if self.camera else "synthetic, delayed 40ms, noisy, not YOLO inference"),
                           "conveyor": "kinematic no-slip; no belt/friction dynamics",
@@ -500,7 +510,7 @@ def sorting_viewer(sim, commands):
             thread.join(timeout=5)
 
 
-def main():
+def main(connect=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--count", type=int, default=5)
@@ -530,6 +540,8 @@ def main():
         sim = SortingSimulation(args.seed, args.count, args.speed, args.static,
                                 args.grasp_mode, args.pad_friction, args.jaw_force, vision=args.vision,
                                 weights=args.weights, yolo_device=args.yolo_device)
+        if connect:
+            connect(sim)
     except (ValueError, FileNotFoundError) as error:
         parser.error(str(error))
     error = None
@@ -556,6 +568,8 @@ def main():
                                 sim.estop()
                             elif key == ord("R"):
                                 sim.reset()
+                                if connect:
+                                    connect(sim)
                         if not sim.complete:
                             for _ in range(10):
                                 sim.step()
