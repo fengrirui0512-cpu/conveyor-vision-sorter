@@ -10,6 +10,7 @@
 - [16 场景验收摘要](docs/fr5_acceptance.json)
 - [夹爪接触与摩擦实验](docs/FR5_CONTACT_GRASP.md)
 - [MuJoCo 相机检测与分拣操作](docs/LEARNING_GUIDE_ZH.md#12-mujoco-相机检测)
+- [三维相机数据生成、YOLO 训练与运行](docs/LEARNING_GUIDE_ZH.md#13-用三维相机训练-yolo-并分拣) · [实测结果](docs/fr5_yolo_results.json)
 
 Linux 首次准备，在本仓库根目录执行：
 
