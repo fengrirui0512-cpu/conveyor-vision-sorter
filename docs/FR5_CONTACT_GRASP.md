@@ -9,6 +9,8 @@ python -m sorting.fr5_sorting --grasp-mode contact --software-rendering
 
 点击三维画面后按 `P` 暂停或继续。按 `R` 可以重跑相同配置。关闭窗口后查看 `.runtime/fr5/sorting_report.json`。
 
+本机的软件渲染曾在退出时偶发崩溃。现在启动入口会等待渲染线程结束，再退出进程。修复后连续通过 10 次窗口启动和退出检查。
+
 ## 对照实验
 
 ```bash

@@ -6,11 +6,13 @@ python -m sorting.fr5_sorting --headless --report .runtime/fr5/sorting_report.js
 
 import argparse
 from collections import deque
+from contextlib import contextmanager
 import json
 import math
 import os
 from pathlib import Path
 from queue import SimpleQueue
+import threading
 import random
 import time
 
@@ -436,6 +438,25 @@ def sorting_camera(viewer):
     viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 2.15, 135, -32
 
 
+@contextmanager
+def sorting_viewer(sim, commands):
+    import mujoco.viewer
+
+    before = set(threading.enumerate())
+    viewer = mujoco.viewer.launch_passive(sim.model, sim.data, key_callback=commands.put,
+                                          show_right_ui=False)
+    # MuJoCo 3.17 uses a daemon render thread on Linux. Handle.close requests
+    # shutdown asynchronously. Wait for it before process-level GLFW cleanup.
+    render_threads = [thread for thread in threading.enumerate()
+                      if thread not in before and thread.name.endswith("(_launch_internal)")]
+    try:
+        yield viewer
+    finally:
+        viewer.close()
+        for thread in render_threads:
+            thread.join(timeout=5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=7)
@@ -466,10 +487,9 @@ def main():
         if args.headless:
             run(sim, args.seconds)
         else:
-            import mujoco.viewer
             commands = SimpleQueue()
             print("FR5 sorting | P: pause | V: reverse | E: latched stop | R: rebuild scene | close window: exit", flush=True)
-            with mujoco.viewer.launch_passive(sim.model, sim.data, key_callback=commands.put, show_right_ui=False) as viewer:
+            with sorting_viewer(sim, commands) as viewer:
                 with viewer.lock():
                     sorting_camera(viewer)
                 previous = ""
