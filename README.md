@@ -9,6 +9,7 @@
 - [第一阶段：模型与六关节控制](docs/FR5_MUJOCO.md)
 - [16 场景验收摘要](docs/fr5_acceptance.json)
 - [夹爪接触与摩擦实验](docs/FR5_CONTACT_GRASP.md)
+- [MuJoCo 相机检测与分拣操作](docs/LEARNING_GUIDE_ZH.md#12-mujoco-相机检测)
 
 Linux 首次准备，在本仓库根目录执行：
 
@@ -34,7 +35,7 @@ python scripts/export_fr5_demo.py --software-rendering
 
 辅助夹持模式通过了 16 个选定场景。接触夹持实验使用 `--grasp-mode contact` 启动，操作与结果见实验记录。
 
-**仿真使用合成检测与运动学传送带。** 默认采用辅助约束夹持，实验模式使用接触力与摩擦。两种模式都在释放后按实际落箱计数。官方 FR5 资产通过固定版本脚本下载到本地 `.runtime`。
+仿真默认使用合成检测和辅助约束夹持。加 `--vision rgb` 启用相机像素检测，加 `--grasp-mode contact` 启用接触夹持。释放后按实际落箱计数。官方 FR5 资产通过固定版本脚本下载到本地 `.runtime`。
 
 ## 原项目二维演示说明
 

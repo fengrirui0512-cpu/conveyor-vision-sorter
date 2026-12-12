@@ -15,7 +15,8 @@ BOXES = {"apple": (-0.60, 0.23), "orange": (-0.33, 0.23)}
 BOX_HALF = 0.10
 BOX_FLOOR = 0.10
 BOX_TOP = 0.25
-COLORS = {"apple": "0.9 0.16 0.23 1", "orange": "1 0.55 0.08 1", "other": "0.4 0.5 0.6 1"}
+COLORS = {"apple": "0.9 0.16 0.23 1", "orange": "1 0.55 0.08 1", "other": "0.18 0.28 0.9 1"}
+BELT_CAMERA = "belt_rgb"
 
 
 @dataclass
@@ -46,6 +47,9 @@ def create_scene(seed=7, count=5, grasp_mode="assisted", friction=1.5, jaw_force
         scene.find("option").set("iterations", "100")
     scene.find("statistic").set("center", "-0.3 -0.03 0.35")
     world = scene.find("worldbody")
+    # Fixed camera views the belt from its outer side to reduce wrist occlusion.
+    ET.SubElement(world, "camera", name=BELT_CAMERA, pos="-0.48 -0.95 0.854",
+                  xyaxes="1 0 0 0 1 1", fovy="28")
     # Belt transport is kinematic no-slip motion; the deck still participates
     # in physical contacts with falling/released objects.
     ET.SubElement(world, "geom", name="belt_deck", type="box", pos="-0.48 -0.3 0.145",

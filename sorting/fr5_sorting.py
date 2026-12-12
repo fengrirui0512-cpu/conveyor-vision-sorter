@@ -30,11 +30,13 @@ APPROACH_Z = 0.34
 
 class SortingSimulation:
     def __init__(self, seed=7, count=5, speed=0.025, static=False,
-                 grasp_mode="assisted", friction=1.5, jaw_force=8.0):
+                 grasp_mode="assisted", friction=1.5, jaw_force=8.0, *, vision="synthetic"):
         if not math.isfinite(speed) or not 0 < speed <= 0.06:
             raise ValueError("Belt speed must be 0 < speed <= 0.06 meters/second")
         if grasp_mode not in ("assisted", "contact"):
             raise ValueError("grasp_mode must be assisted or contact")
+        if vision not in ("synthetic", "rgb"):
+            raise ValueError("vision must be synthetic or rgb")
         if not math.isfinite(friction) or not 0 <= friction <= 3:
             raise ValueError("Pad friction must be finite and 0..3")
         if not math.isfinite(jaw_force) or not 0 < jaw_force <= 20:
@@ -85,7 +87,13 @@ class SortingSimulation:
         self.max_robot_penetration = 0.0
         self.worst_robot_contact = None
         self.target_tcp = self.tcp.copy()
-        self.log(f"Scene created; synthetic camera; {grasp_mode} grasp")
+        self.vision = vision
+        self.camera = None
+        if vision == "rgb":
+            from .fr5_vision import BeltVision
+
+            self.camera = BeltVision(self.model, self.data)
+        self.log(f"Scene created; {vision} observations; {grasp_mode} grasp")
 
     @property
     def tcp(self):
@@ -136,17 +144,25 @@ class SortingSimulation:
         fresh.ik = CartesianIK(self.model)
         if fresh.contact_grip is not None:
             fresh.contact_grip = ContactGrip(self.model)
+        fresh.vision, fresh.camera = self.vision, self.camera
+        if fresh.camera is not None:
+            fresh.camera.reset()
+            fresh.events.clear()
+            fresh.log(f"Scene reset; {fresh.vision} observations; {fresh.grasp_mode} grasp")
         self.__dict__.update(fresh.__dict__)
 
     def _observe(self):
         now = self.data.time
         if now+1e-9 >= self.camera_at:
-            detections = []
-            for item in self.items:
-                if item.state == "belt":
-                    x, y, z = self.position(item)*1000
-                    detections.append(Detection(item.label, x+self.random.gauss(0, 0.25),
-                                                y+self.random.gauss(0, 0.15), now, 0.98, z))
+            if self.camera is not None:
+                detections = self.camera.capture(self.data)
+            else:
+                detections = []
+                for item in self.items:
+                    if item.state == "belt":
+                        x, y, z = self.position(item)*1000
+                        detections.append(Detection(item.label, x+self.random.gauss(0, 0.25),
+                                                    y+self.random.gauss(0, 0.15), now, 0.98, z))
             self.frames.append((now, self.belt.epoch, detections))
             self.camera_at += 0.04
         while self.frames and self.frames[0][0] <= now-0.04+1e-9:
@@ -168,11 +184,25 @@ class SortingSimulation:
         return min(horizons, default=0)
 
     def _tracked_position(self):
+        if self.camera is not None and self.plan is not None:
+            # The descending gripper obscures the belt camera. Freeze the
+            # last reliable estimate for this short, epoch-checked intercept.
+            dt = self.data.time+0.10-self.plan.contact_at
+            vx = self.belt.direction * self.speed * 1000
+            return np.array([(self.plan.x+vx*dt)/1000, self.plan.y/1000,
+                             self.plan.z/1000])
         track = self.tracker.tracks.get(self.track_id)
         if track is None or track.label != self.label or self.data.time-track.stamp > 0.25:
             return None
-        x, y = track.predict(self.data.time+0.10)
+        x, y = self._predict_pick(track, self.data.time+0.10)
         return np.array([x/1000, y/1000, track.z/1000])
+
+    def _predict_pick(self, track, stamp):
+        if self.camera is not None:
+            # Camera silhouettes can shift as the arm approaches. The known
+            # no-slip belt speed prevents that bias from becoming lateral drift.
+            return track.x + 1000*self.belt.direction*self.speed*(stamp-track.stamp), track.y
+        return track.predict(stamp)
 
     def _command(self, position):
         self.target_tcp = np.array(position, dtype=float)
@@ -271,14 +301,18 @@ class SortingSimulation:
                 self.enter("approach")
             return
         if self.stage in ("approach", "descend", "close"):
+            if self.stage != "approach" and self.plan.epoch != self.belt.epoch:
+                self.cancel("conveyor motion epoch changed before grasp")
+                return
+            if (self.camera is not None and self.plan is not None
+                    and now > self.plan.contact_at+0.50):
+                self.cancel("camera intercept time window elapsed")
+                return
             target = self._tracked_position()
             if target is None:
                 self.cancel("target stale or lost")
                 return
             stable = (self.static or self.belt.direction != 0) and self.tracker.epoch == self.belt.epoch
-            if self.stage != "approach" and self.plan.epoch != self.belt.epoch:
-                self.cancel("conveyor motion epoch changed before grasp")
-                return
             if self.stage == "approach":
                 if not -0.63 <= target[0] <= -0.27:
                     self.cancel("target left reachable pickup zone")
@@ -288,7 +322,7 @@ class SortingSimulation:
                 track = self.tracker.tracks[self.track_id]
                 if (stable and self.planner.eligible(track, now) and self._horizon() > 1.2
                         and np.linalg.norm(self.tcp-target) < 0.012):
-                    x, y = track.predict(now+0.9)
+                    x, y = self._predict_pick(track, now+0.9)
                     self.plan = PickPlan(track.id, track.label, x, y, now+0.9, self.belt.epoch, track.z)
                     self.enter("descend")
             elif self.stage == "descend":
@@ -404,6 +438,7 @@ class SortingSimulation:
     def report(self):
         return {"seed": self.seed, "count": len(self.items), "speed_m_s": self.speed,
                 "static": self.static, "grasp_mode": self.grasp_mode,
+                "vision": self.vision, "camera_metrics": self.camera.report() if self.camera else None,
                 "pad_friction": self.friction if self.contact_grip else None,
                 "jaw_force_limit_n": self.jaw_force if self.contact_grip else None,
                 "grip_losses": self.grip_losses, "equality_constraints": self.model.neq,
@@ -418,7 +453,8 @@ class SortingSimulation:
                 "max_robot_penetration_mm": round(self.max_robot_penetration*1000, 3),
                 "worst_robot_contact": self.worst_robot_contact,
                 "warnings": sum(w.number for w in self.data.warning), "estopped": self.estopped,
-                "scope": {"observations": "synthetic, delayed 40ms, noisy, not YOLO inference",
+                "scope": {"observations": ("MuJoCo RGB, color components and calibrated belt plane, delayed 40ms"
+                                           if self.camera else "synthetic, delayed 40ms, noisy, not YOLO inference"),
                           "conveyor": "kinematic no-slip; no belt/friction dynamics",
                           "grasp": "bilateral pad contact and friction; no weld" if self.contact_grip is not None else "proximity and jaw-gated assisted weld; no friction grasp validation",
                           "release": "free-body gravity/contact; count after settling in correct bin"},
@@ -463,6 +499,8 @@ def main():
     parser.add_argument("--count", type=int, default=5)
     parser.add_argument("--speed", type=float, default=0.025, help="Meters/second, 0 < speed <= 0.06")
     parser.add_argument("--static", action="store_true")
+    parser.add_argument("--vision", choices=("synthetic", "rgb"), default="synthetic")
+    parser.add_argument("--camera-preview", type=Path, help="Save an annotated RGB detection sample")
     parser.add_argument("--grasp-mode", choices=("assisted", "contact"), default="assisted")
     parser.add_argument("--pad-friction", type=float, default=1.5)
     parser.add_argument("--jaw-force", type=float, default=8.0, help="Per-jaw force limit in newtons")
@@ -474,12 +512,14 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.seconds) or args.seconds <= 0:
         parser.error("--seconds must be finite and positive")
+    if args.camera_preview and args.vision != "rgb":
+        parser.error("--camera-preview requires --vision rgb")
     if args.software_rendering:
         os.environ["LIBGL_ALWAYS_SOFTWARE"] = "1"
         os.environ["__GLX_VENDOR_LIBRARY_NAME"] = "mesa"
     try:
         sim = SortingSimulation(args.seed, args.count, args.speed, args.static,
-                                args.grasp_mode, args.pad_friction, args.jaw_force)
+                                args.grasp_mode, args.pad_friction, args.jaw_force, vision=args.vision)
     except (ValueError, FileNotFoundError) as error:
         parser.error(str(error))
     error = None
@@ -518,6 +558,8 @@ def main():
     except (RuntimeError, IKError) as exc:
         error = str(exc)
     finally:
+        if sim.camera is not None:
+            sim.camera.close()
         report = sim.report()
         if error:
             report["error"] = error
@@ -525,6 +567,8 @@ def main():
         args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
     if args.screenshot:
         screenshot(sim, args.screenshot)
+    if args.camera_preview and sim.camera.last_frame is not None:
+        sim.camera.save_frame(args.camera_preview)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if error or (args.headless and not sim.complete):
         raise SystemExit(1)
