@@ -12,7 +12,7 @@
 | 模块 | 当前采用的模型 | 不能据此证明的能力 |
 |---|---|---|
 | FR5 | 官方标准 FR5 V6 URDF/STL，关节物理伺服 | 具体实物已标定、真实电机控制性能 |
-| 相机 | 从场景生成带噪声、延迟的合成观测 | 真实图像识别精度、遮挡鲁棒性 |
+| 相机 | 默认使用合成观测，可切换到 MuJoCo 相机 RGB 像素检测 | 真实相机识别精度 |
 | 传送带 | 按指定速度搬运物体的无滑移运动学模型 | 皮带惯性、摩擦、滚动与打滑 |
 | 夹爪 | 自建平行夹爪，支持辅助约束与双指接触两种模式 | 靠摩擦力稳定夹住真实水果 |
 | 放置 | 解除约束后通过重力/接触落箱，位置与速度满足条件才计数 | 所有箱位、所有形状都可可靠放置 |
@@ -269,8 +269,50 @@ git push -u origin feature/fr5-mujoco
 | 测试中 FR5 项跳过 | 检查 MuJoCo 是否安装、模型是否已准备；跳过不等于通过 |
 | 分拣没有完成 | 查看报告的 stage、events、IK 失败、取消原因与 lost 物体，不能仅延长时长掩盖问题 |
 
-## 12. 后续扩展路线
+## 12. MuJoCo 相机检测
 
-完成 [接触夹持实验](FR5_CONTACT_GRASP.md) 后，可以沿三维图像检测、碰撞规划、ROS2 消息接口、真机标定与联调的顺序扩展。
+### 打开三维窗口
+
+在仓库根目录执行。此功能在 `feature/fr5-camera-vision` 分支开发。已准备好 FR5 模型和虚拟环境的电脑可直接运行。
+
+```bash
+source .venv/bin/activate
+python -m sorting.fr5_sorting --vision rgb --grasp-mode contact --software-rendering \
+  --camera-preview .runtime/fr5/rgb-preview.png \
+  --report .runtime/fr5/rgb-report.json
+```
+
+先点击三维画面，按 `P` 暂停或继续，按 `V` 请求换向，按 `R` 重跑。关闭窗口后，`rgb-preview.png` 保存观测数量最多的一帧及其识别框。报告的 `camera_metrics` 包含采集帧数、空帧数、按类别统计的检测次数和平均处理时间。同一水果可被多帧重复检测，所以入箱数量要看 `sorted`。
+
+### 在 Linux 上运行无窗口验收
+
+```bash
+MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 python -m sorting.fr5_sorting \
+  --headless --vision rgb --grasp-mode contact \
+  --report .runtime/fr5/rgb-report.json --camera-preview .runtime/fr5/rgb-preview.png
+
+FR5_RGB_TEST=1 MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 \
+  python -m unittest discover -s tests -p test_fr5_vision.py -v
+```
+
+无窗口模式仍需要 OpenGL 来渲染相机画面。Ubuntu 可以安装 `libegl1` 和 `libgl1-mesa-dri` 提供 Mesa EGL。在本机有桌面的情况下，也可去掉两个 EGL 环境变量并使用 `--headless --software-rendering`。要先观察静态抓放，可加 `--static --count 2`。
+
+### 从像素到抓取
+
+1. `fr5_scene.py` 在传送带外侧放置一台斜视相机。
+2. `fr5_vision.py` 渲染 480×272 的 RGB 图像，用红色、橙色和蓝色像素的连通区域分别识别苹果、橙子及杂物。像素射线与标定平面求交得到位置，平面高度使用带面和模型水果半径。 [MuJoCo 相机文档](https://mujoco.readthedocs.io/en/stable/XMLreference.html#body-camera)
+3. `fr5_sorting.py` 把检测延迟 40 ms 后送入原跟踪器。夹爪下降遮挡目标前，控制器保存最新视觉位置，在至多 1.4 个仿真秒的抓取窗口内用仿真带速沿带轴外推。换向使运动版本失效，控制器取消当前抓取。抓取和落箱在 MuJoCo 世界中校验。
+
+练习时先打开带识别框的图像，再对照 JSON 的 `picks` 和 `sorted`。可以改变种子与带速，看看识别和执行是否都能完成。这个检测器针对当前颜色与几何设计，适合学习坐标换算和闭环集成。后续可用三维数据训练检测模型，并为重叠、光照变化和不同果形建立独立验证集。
+
+| 相机验收场景 | 入箱结果 | 仿真耗时 |
+|---|---|---:|
+| 默认动态，种子 7，0.025 m/s，接触夹持 | 2 个苹果、2 个橙子，5 次换向 | 42.522 秒 |
+| 动态，种子 12，0.035 m/s，接触夹持 | 2 个苹果、2 个橙子，6 次换向 | 36.322 秒 |
+| 静态，种子 7，2 个水果，辅助夹持 | 1 个苹果、1 个橙子 | 17.962 秒 |
+
+## 13. 后续扩展路线
+
+完成相机检测后，可继续试验不同光照和果形，训练三维图像检测模型，再接入碰撞规划和 ROS2 消息接口。
 
 官方参考：[MuJoCo Python](https://mujoco.readthedocs.io/en/stable/python.html)、[MuJoCo MJCF](https://mujoco.readthedocs.io/en/stable/XMLreference.html)、[法奥 ROS2 模型库](https://github.com/FAIR-INNOVATION/frcobot_ros2)。
