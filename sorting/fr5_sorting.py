@@ -101,6 +101,7 @@ class SortingSimulation:
         self.max_robot_penetration = 0.0
         self.worst_robot_contact = None
         self.target_tcp = self.tcp.copy()
+        self.motion = None
         self.vision = vision
         self.camera = None
         if vision == "rgb":
@@ -208,7 +209,7 @@ class SortingSimulation:
             dt = self.data.time+0.10-self.plan.contact_at
             vx = self.belt.direction * self.speed * 1000
             return np.array([(self.plan.x+vx*dt)/1000, self.plan.y/1000,
-                             self.plan.z/1000])
+                             self.plan.z/1000 + (self.motion.clearance if self.motion else 0)])
         track = self.tracker.tracks.get(self.track_id)
         if track is None or track.label != self.label or self.data.time-track.stamp > 0.25:
             return None
@@ -224,6 +225,8 @@ class SortingSimulation:
         self.arm_target = self.ik.solve(self.target_tcp, self.arm_target, self.data.qpos)
 
     def _segment(self, destination, seconds):
+        if self.motion is not None and self.stage in ("transfer", "return"):
+            return self.motion.follow(self, destination)
         q = min(1, (self.data.time-self.stage_at)/seconds)
         s = q*q*(3-2*q)
         self._command(self.segment_start+(np.asarray(destination)-self.segment_start)*s)
@@ -414,6 +417,8 @@ class SortingSimulation:
             self.control_at += 0.02
             try:
                 self._control()
+                if self.motion is not None:
+                    self.motion.validate(self)
             except IKError as error:
                 self.ik_failures += 1
                 if self.held is not None or self.stage in ("recover", "return"):
@@ -453,6 +458,7 @@ class SortingSimulation:
     def report(self):
         return {"seed": self.seed, "count": len(self.items), "speed_m_s": self.speed,
                 "static": self.static, "grasp_mode": self.grasp_mode,
+                "moveit": self.motion.stats if self.motion else None,
                 "vision": self.vision, "camera_metrics": self.camera.report() if self.camera else None,
                 "pad_friction": self.friction if self.contact_grip else None,
                 "jaw_force_limit_n": self.jaw_force if self.contact_grip else None,

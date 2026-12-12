@@ -19,6 +19,7 @@ from .tracking import PickPlan, Track, Tracker
 # Debian ROS packages also use system dependencies such as python3-empy.
 sys.path.append("/usr/lib/python3/dist-packages")
 import rclpy
+from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import String
@@ -32,13 +33,25 @@ def tracks(values):
     return {row["id"]: Track(**row) for row in values}
 
 
+def publish_reply(pub, msg):
+    # Graph discovery can precede a matched DDS reader, especially on restart.
+    deadline = time.monotonic() + 4
+    while not pub.get_subscription_count():
+        if not rclpy.ok():
+            return
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"No matched reader for {pub.topic_name}")
+        time.sleep(.01)
+    pub.publish(msg)
+
+
 def respond(node, request, reply, handler):
     pub = node.create_publisher(String, reply, 4)
 
     def process(msg):
         item = json.loads(msg.data)
         seq = item.pop("seq")
-        pub.publish(message(seq=seq, **handler(**item)))
+        publish_reply(pub, message(seq=seq, **handler(**item)))
 
     node.create_subscription(String, request, process, 4)
 
@@ -57,7 +70,7 @@ def camera(node, model, stack):
                       data=renderer.render().tobytes())
         image.header.frame_id = BELT_CAMERA
         image.header.stamp.sec, image.header.stamp.nanosec = divmod(state["seq"], 10**9)
-        pub.publish(image)
+        publish_reply(pub, image)
 
     node.create_subscription(String, "scene", render, 2)
 
@@ -95,7 +108,7 @@ def yolo(node, stack):
             raise RuntimeError("YOLO worker stopped. Check .venv-fr5, device and weights")
         stamp = image.header.stamp
         rows = json.loads(line)
-        pub.publish(message(seq=stamp.sec*10**9+stamp.nanosec, boxes=rows))
+        publish_reply(pub, message(seq=stamp.sec*10**9+stamp.nanosec, boxes=rows))
         if preview.get_subscription_count():
             rgb = np.frombuffer(frame, dtype=np.uint8).reshape(HEIGHT, WIDTH, 3)
             boxes = [(LABELS[int(cls)], int(x), int(y), int(u), int(v))
@@ -290,8 +303,15 @@ def simulation(node):
 
     bus = Bus(node)
     bus.ready()
+    motion = None
+    if os.getenv("FR5_MOVEIT") == "1":
+        from .fr5_moveit import MoveIt
+        motion = MoveIt(node)
 
     def connect(sim):
+        if motion is not None:
+            motion.reset(sim, os.getenv("FR5_BLOCKED") == "true")
+            sim.motion = motion
         sim.vision = "ros2-yolo"
         bus.calls.clear()
         sim.camera = Sensors(bus, sim.model)
@@ -331,6 +351,10 @@ def main():
             rclpy.spin(node)
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
+    except _rclpy.RCLError:
+        # Lyrical can invalidate the wait set during coordinated SIGINT.
+        if rclpy.ok():
+            raise
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
