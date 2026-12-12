@@ -14,7 +14,7 @@
 | FR5 | 官方标准 FR5 V6 URDF/STL，关节物理伺服 | 具体实物已标定、真实电机控制性能 |
 | 相机 | 从场景生成带噪声、延迟的合成观测 | 真实图像识别精度、遮挡鲁棒性 |
 | 传送带 | 按指定速度搬运物体的无滑移运动学模型 | 皮带惯性、摩擦、滚动与打滑 |
-| 夹爪 | 自建平行夹爪；闭合且足够接近后启用辅助焊接约束 | 靠摩擦力稳定夹住真实水果 |
+| 夹爪 | 自建平行夹爪，支持辅助约束与双指接触两种模式 | 靠摩擦力稳定夹住真实水果 |
 | 放置 | 解除约束后通过重力/接触落箱，位置与速度满足条件才计数 | 所有箱位、所有形状都可可靠放置 |
 
 MuJoCo 负责关节和释放后物体的物理计算。控制器负责“接近哪个点、何时闭爪、何时释放”。不要把“有物理引擎”等同于每个环节都是真实物理。
@@ -49,7 +49,6 @@ python -m sorting.fr5_sorting --software-rendering
 ```bash
 git clone https://github.com/fengrirui0512-cpu/conveyor-vision-sorter.git
 cd conveyor-vision-sorter
-git switch feature/fr5-mujoco
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e ".[animation]"
@@ -58,7 +57,7 @@ python scripts/prepare_fr5.py
 python -m sorting.fr5_sorting --software-rendering
 ```
 
-这里明确切换到开发分支，因为三维功能首先上传到 `feature/fr5-mujoco`，主分支在 PR 合并前可能仍是原版本。若已合并到主分支，可直接使用 `main`。
+三维分拣已合并到 `main`。接触夹持实验的开发分支和命令见 [夹持实验记录](FR5_CONTACT_GRASP.md)。
 
 需要 Python 3.10+。模型下载需要访问 GitHub 的原始文件服务。MuJoCo 从官方 Python 包安装，不需要单独安装 ROS2。若系统 Python 不含 `venv` 或 Tkinter，按操作系统和 Python 来源安装对应组件；纯三维无窗口验收不依赖 Tkinter。
 
@@ -272,6 +271,6 @@ git push -u origin feature/fr5-mujoco
 
 ## 12. 后续扩展路线
 
-本次离线闭环完成后，再按需要选择：真实接触夹持 → 三维图像检测 → 更复杂的碰撞规划 → ROS2 消息接口 → 真机标定与联调。ROS2 和真实设备连接尚未在本次实现。
+完成 [接触夹持实验](FR5_CONTACT_GRASP.md) 后，可以沿三维图像检测、碰撞规划、ROS2 消息接口、真机标定与联调的顺序扩展。
 
 官方参考：[MuJoCo Python](https://mujoco.readthedocs.io/en/stable/python.html)、[MuJoCo MJCF](https://mujoco.readthedocs.io/en/stable/XMLreference.html)、[法奥 ROS2 模型库](https://github.com/FAIR-INNOVATION/frcobot_ros2)。
