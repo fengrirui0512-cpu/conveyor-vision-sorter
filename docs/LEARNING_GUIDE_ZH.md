@@ -303,7 +303,7 @@ FR5_RGB_TEST=1 MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 \
 2. `fr5_vision.py` 渲染 480×272 的 RGB 图像，用红色、橙色和蓝色像素的连通区域分别识别苹果、橙子及杂物。像素射线与标定平面求交得到位置，平面高度使用带面和模型水果半径。 [MuJoCo 相机文档](https://mujoco.readthedocs.io/en/stable/XMLreference.html#body-camera)
 3. `fr5_sorting.py` 把检测延迟 40 ms 后送入原跟踪器。夹爪下降遮挡目标前，控制器保存最新视觉位置，在至多 1.4 个仿真秒的抓取窗口内用仿真带速沿带轴外推。换向使运动版本失效，控制器取消当前抓取。抓取和落箱在 MuJoCo 世界中校验。
 
-练习时先打开带识别框的图像，再对照 JSON 的 `picks` 和 `sorted`。可以改变种子与带速，看看识别和执行是否都能完成。这个检测器针对当前颜色与几何设计，适合学习坐标换算和闭环集成。后续可用三维数据训练检测模型，并为重叠、光照变化和不同果形建立独立验证集。
+练习时先打开带识别框的图像，再对照 JSON 的 `picks` 和 `sorted`。可以改变种子与带速，看看识别和执行是否都能完成。这个检测器针对当前颜色与几何设计，适合学习坐标换算和闭环集成。第 13 节用同一机位的三维数据训练 YOLO。
 
 | 相机验收场景 | 入箱结果 | 仿真耗时 |
 |---|---|---:|
@@ -311,8 +311,86 @@ FR5_RGB_TEST=1 MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 \
 | 动态，种子 12，0.035 m/s，接触夹持 | 2 个苹果、2 个橙子，6 次换向 | 36.322 秒 |
 | 静态，种子 7，2 个水果，辅助夹持 | 1 个苹果、1 个橙子 | 17.962 秒 |
 
-## 13. 后续扩展路线
+## 13. 用三维相机训练 YOLO 并分拣
 
-完成相机检测后，可继续试验不同光照和果形，训练三维图像检测模型，再接入碰撞规划和 ROS2 消息接口。
+### 在这台电脑直接看效果
+
+在 VS Code 终端运行下列命令。已有 `.venv-fr5`、三维场景和训练好的 `models/fr5-yolo11n.pt` 时可以跳过安装和训练。
+
+```bash
+cd ~/project_6/conveyor-vision-sorter
+source .venv-fr5/bin/activate
+python -m sorting.fr5_sorting --vision yolo --yolo-device 0 --grasp-mode contact \
+  --software-rendering --camera-preview .runtime/fr5/yolo-preview.png \
+  --report .runtime/fr5/yolo-report.json
+```
+
+按 `P` 暂停或继续，按 `R` 重置。窗口展示机械臂动作，关闭后打开 `.runtime/fr5/yolo-preview.png` 看相机检测框。使用 CPU 时把 `--yolo-device 0` 改为 `--yolo-device cpu`。软件渲染控制三维画面的生成，YOLO 仍可用显卡推理。
+
+### 首次安装与准备
+
+在仓库根目录、包含本节代码的分支上执行。开发分支为 `feature/fr5-yolo-vision`。模型、数据和训练目录按仓库惯例保留在本机。新克隆需要从这里开始。以下示例使用 Linux、Python 3.11 和 NVIDIA 显卡。
+
+```bash
+python3.11 -m venv .venv-fr5
+source .venv-fr5/bin/activate
+python -m pip install torch==2.9.0 torchvision==0.24.0 --index-url https://download.pytorch.org/whl/cu128
+python -m pip install -e ".[animation]" -r requirements-fr5-yolo.txt
+python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+python scripts/prepare_fr5.py
+mkdir -p models
+curl -fL --retry 2 -o models/yolo11n.pt https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt
+echo '0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1  models/yolo11n.pt' | sha256sum -c -
+```
+
+无 NVIDIA 显卡可将安装地址末尾的 `cu128` 换成 `cpu`，训练和推理的设备参数都改为 `cpu`。本机使用 uv 创建环境，向已有的 uv 环境补装包可用 `uv pip install`。参考 [PyTorch 安装组合](https://pytorch.org/get-started/previous-versions/) 与 [Ultralytics 初始权重](https://github.com/ultralytics/assets/releases/tag/v8.3.0)。
+
+### 生成数据与训练
+
+```bash
+MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 python scripts/gen_fr5_yolo_dataset.py
+cat datasets/fr5/summary.json
+python scripts/train_fr5_yolo.py --device 0 --epochs 20 --batch 16
+```
+
+1. 生成器每隔 0.48 仿真秒采样一次，同一个相机姿态先渲染 RGB，再渲染几何体编号。用仍在带上的物体可见像素求外接框，小于 48 像素的目标忽略。物体离开带面后不再标注。对 RGB 内容做 SHA-256 去重。
+2. 查看同名的 `datasets/fr5/images/train/104_000.png` 和 `datasets/fr5/labels/train/104_000.txt`。每行依次为类别、中心 x、中心 y、宽、高，坐标和尺寸按图像宽高归一化。0 为苹果，1 为橙子，2 为杂物。空标签表示没有符合条件的目标。[YOLO 检测数据格式](https://docs.ultralytics.com/datasets/detect/)
+3. 使用 416 像素输入微调 YOLO11n。验证集选出最佳轮次，测试集单独评估。查看 `runs/fr5/train*/results.csv`、`weights/best.pt` 和同一训练目录下的 `test.json`。脚本把最佳权重复制到 `models/fr5-yolo11n.pt`。[训练参数说明](https://docs.ultralytics.com/modes/train/)
+4. 重做实验时指定新目录，例如生成时加 `--output datasets/fr5-v2`，训练时加 `--data datasets/fr5-v2/dataset.yaml --output models/fr5-v2.pt`，运行时加 `--weights models/fr5-v2.pt`。生成的 YAML 记录绝对路径，移动数据后需更新其中的 path。显存不足可以降低 batch。
+
+| 用途 | 场景种子 | 图片 | 苹果框 | 橙子框 | 杂物框 |
+|---|---|---:|---:|---:|---:|
+| 训练 | 100–115 | 718 | 572 | 540 | 697 |
+| 验证 | 200–203 | 182 | 175 | 76 | 144 |
+| 测试 | 300–303 | 183 | 168 | 83 | 143 |
+
+### 无窗口验收
+
+```bash
+MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 python -m sorting.fr5_sorting \
+  --headless --vision yolo --yolo-device 0 --grasp-mode contact \
+  --seed 12 --speed 0.035 --report .runtime/fr5/yolo-fast.json \
+  --camera-preview .runtime/fr5/yolo-fast.png
+FR5_YOLO_TEST=1 FR5_DEVICE=0 MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 \
+  python -m unittest discover -s tests -p test_fr5_yolo.py -v
+```
+
+`YoloBeltVision` 只将相机图像送入检测器，使用置信度阈值 0.60。检测框中心投影到标定平面后，带面外的结果被过滤。跟踪、换向和遮挡期间的位置预测沿用第 12 节。仿真仍用已知带速、物体真值和接触信息分别完成运动外推、抓取校验和落箱判定。查看 JSON 中的 `vision`、`sorted`、`missed_picks`、`warnings` 和 `items`。杂物应留在传送带上。
+
+### 本次实测
+
+在独立测试集的 394 个标注框上，精确率 97.55%，召回率 98.63%，mAP@50 为 98.84%，mAP@50–95 为 96.89%。这些是 Ultralytics 测试集评估值。在线分拣还会做跨类别重叠框抑制，并过滤短边小于 18 像素的遮挡碎片。改变相机、分辨率或水果尺寸后应重新检查这个阈值。
+
+| 接触夹持场景 | 苹果入箱 | 橙子入箱 | 杂物留带 | 换向 | 仿真秒 |
+|---|---:|---:|---:|---:|---:|
+| 种子 7，0.025 m/s | 2 | 2 | 1 | 5 | 42.562 |
+| 种子 12，0.035 m/s | 2 | 2 | 1 | 6 | 36.322 |
+| 种子 7，`--static --count 2` | 1 | 1 | 无杂物 | 0 | 17.962 |
+
+三组均无抓空、掉落或求解器警告。详见[训练与分拣验收记录](fr5_yolo_results.json)。场景均使用固定机位、相同材质、球形水果和蓝色方块，结果只说明当前仿真条件下的表现。真实相机需要独立采集、标定和验证。
+
+## 14. 后续扩展路线
+
+完成相机检测后，可继续试验不同光照和果形，建立跨环境测试集，再接入碰撞规划和 ROS2 消息接口。
 
 官方参考：[MuJoCo Python](https://mujoco.readthedocs.io/en/stable/python.html)、[MuJoCo MJCF](https://mujoco.readthedocs.io/en/stable/XMLreference.html)、[法奥 ROS2 模型库](https://github.com/FAIR-INNOVATION/frcobot_ros2)。

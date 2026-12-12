@@ -1,4 +1,4 @@
-"""Offline FR5 conveyor sorting with synthetic observations.
+"""Offline FR5 conveyor sorting with synthetic or camera observations.
 
 python -m sorting.fr5_sorting --software-rendering
 python -m sorting.fr5_sorting --headless --report .runtime/fr5/sorting_report.json
@@ -30,13 +30,14 @@ APPROACH_Z = 0.34
 
 class SortingSimulation:
     def __init__(self, seed=7, count=5, speed=0.025, static=False,
-                 grasp_mode="assisted", friction=1.5, jaw_force=8.0, *, vision="synthetic"):
+                 grasp_mode="assisted", friction=1.5, jaw_force=8.0, *, vision="synthetic",
+                 weights=Path("models/fr5-yolo11n.pt"), yolo_device="cpu"):
         if not math.isfinite(speed) or not 0 < speed <= 0.06:
             raise ValueError("Belt speed must be 0 < speed <= 0.06 meters/second")
         if grasp_mode not in ("assisted", "contact"):
             raise ValueError("grasp_mode must be assisted or contact")
-        if vision not in ("synthetic", "rgb"):
-            raise ValueError("vision must be synthetic or rgb")
+        if vision not in ("synthetic", "rgb", "yolo"):
+            raise ValueError("vision must be synthetic, rgb or yolo")
         if not math.isfinite(friction) or not 0 <= friction <= 3:
             raise ValueError("Pad friction must be finite and 0..3")
         if not math.isfinite(jaw_force) or not 0 < jaw_force <= 20:
@@ -93,6 +94,10 @@ class SortingSimulation:
             from .fr5_vision import BeltVision
 
             self.camera = BeltVision(self.model, self.data)
+        elif vision == "yolo":
+            from .fr5_vision import YoloBeltVision
+
+            self.camera = YoloBeltVision(self.model, self.data, Path(weights), yolo_device)
         self.log(f"Scene created; {vision} observations; {grasp_mode} grasp")
 
     @property
@@ -453,7 +458,9 @@ class SortingSimulation:
                 "max_robot_penetration_mm": round(self.max_robot_penetration*1000, 3),
                 "worst_robot_contact": self.worst_robot_contact,
                 "warnings": sum(w.number for w in self.data.warning), "estopped": self.estopped,
-                "scope": {"observations": ("MuJoCo RGB, color components and calibrated belt plane, delayed 40ms"
+                "scope": {"observations": ("MuJoCo RGB, YOLO and calibrated belt plane, delayed 40ms"
+                                           if self.vision == "yolo" else
+                                           "MuJoCo RGB, color components and calibrated belt plane, delayed 40ms"
                                            if self.camera else "synthetic, delayed 40ms, noisy, not YOLO inference"),
                           "conveyor": "kinematic no-slip; no belt/friction dynamics",
                           "grasp": "bilateral pad contact and friction; no weld" if self.contact_grip is not None else "proximity and jaw-gated assisted weld; no friction grasp validation",
@@ -499,7 +506,9 @@ def main():
     parser.add_argument("--count", type=int, default=5)
     parser.add_argument("--speed", type=float, default=0.025, help="Meters/second, 0 < speed <= 0.06")
     parser.add_argument("--static", action="store_true")
-    parser.add_argument("--vision", choices=("synthetic", "rgb"), default="synthetic")
+    parser.add_argument("--vision", choices=("synthetic", "rgb", "yolo"), default="synthetic")
+    parser.add_argument("--weights", type=Path, default=Path("models/fr5-yolo11n.pt"))
+    parser.add_argument("--yolo-device", default="cpu", help="cpu or CUDA device index")
     parser.add_argument("--camera-preview", type=Path, help="Save an annotated RGB detection sample")
     parser.add_argument("--grasp-mode", choices=("assisted", "contact"), default="assisted")
     parser.add_argument("--pad-friction", type=float, default=1.5)
@@ -512,14 +521,15 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.seconds) or args.seconds <= 0:
         parser.error("--seconds must be finite and positive")
-    if args.camera_preview and args.vision != "rgb":
-        parser.error("--camera-preview requires --vision rgb")
+    if args.camera_preview and args.vision == "synthetic":
+        parser.error("--camera-preview requires --vision rgb or yolo")
     if args.software_rendering:
         os.environ["LIBGL_ALWAYS_SOFTWARE"] = "1"
         os.environ["__GLX_VENDOR_LIBRARY_NAME"] = "mesa"
     try:
         sim = SortingSimulation(args.seed, args.count, args.speed, args.static,
-                                args.grasp_mode, args.pad_friction, args.jaw_force, vision=args.vision)
+                                args.grasp_mode, args.pad_friction, args.jaw_force, vision=args.vision,
+                                weights=args.weights, yolo_device=args.yolo_device)
     except (ValueError, FileNotFoundError) as error:
         parser.error(str(error))
     error = None
