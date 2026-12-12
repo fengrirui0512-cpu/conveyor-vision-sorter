@@ -1,4 +1,4 @@
-"""Offline FR5 conveyor sorting with synthetic observations and assisted grasp.
+"""Offline FR5 conveyor sorting with synthetic observations.
 
 python -m sorting.fr5_sorting --software-rendering
 python -m sorting.fr5_sorting --headless --report .runtime/fr5/sorting_report.json
@@ -8,14 +8,16 @@ import argparse
 from collections import deque
 import json
 import math
+import os
 from pathlib import Path
 from queue import SimpleQueue
 import random
 import time
 
-from .fr5_sim import HOME, mujoco, np, os, screenshot
+from .fr5_sim import HOME, mujoco, np, screenshot
 from .fr5_scene import BELT_TOP, BELT_X, BELT_Y, BOXES, BOX_HALF, BOX_FLOOR, BOX_TOP, RADIUS, create_scene
 from .fr5_ik import CartesianIK, IKError
+from .fr5_contact import ContactGrip
 from .belt import BeltController, Mode
 from .tracking import Detection, InterceptPlanner, PickPlan, Tracker
 
@@ -25,13 +27,23 @@ APPROACH_Z = 0.34
 
 
 class SortingSimulation:
-    def __init__(self, seed=7, count=5, speed=0.025, static=False):
+    def __init__(self, seed=7, count=5, speed=0.025, static=False,
+                 grasp_mode="assisted", friction=1.5, jaw_force=8.0):
         if not math.isfinite(speed) or not 0 < speed <= 0.06:
             raise ValueError("Belt speed must be 0 < speed <= 0.06 meters/second")
-        xml, self.items = create_scene(seed, count)
+        if grasp_mode not in ("assisted", "contact"):
+            raise ValueError("grasp_mode must be assisted or contact")
+        if not math.isfinite(friction) or not 0 <= friction <= 3:
+            raise ValueError("Pad friction must be finite and 0..3")
+        if not math.isfinite(jaw_force) or not 0 < jaw_force <= 20:
+            raise ValueError("Jaw force limit must be finite and 0 < force <= 20 N")
+        self.grasp_mode, self.friction, self.jaw_force = grasp_mode, friction, jaw_force
+        xml, self.items = create_scene(seed, count, grasp_mode, friction, jaw_force)
         self.seed, self.speed, self.static = seed, speed, static
         self.model = mujoco.MjModel.from_xml_string(xml)
         self.data = mujoco.MjData(self.model)
+        self.contact_grip = ContactGrip(self.model) if grasp_mode == "contact" else None
+        self.grip_losses = 0
         self.data.qpos[:6] = HOME
         self.data.ctrl[:6] = HOME
         self.tcp_id = self.model.site("tcp").id
@@ -71,7 +83,7 @@ class SortingSimulation:
         self.max_robot_penetration = 0.0
         self.worst_robot_contact = None
         self.target_tcp = self.tcp.copy()
-        self.log("Scene created; synthetic camera; assisted weld grasp")
+        self.log(f"Scene created; synthetic camera; {grasp_mode} grasp")
 
     @property
     def tcp(self):
@@ -114,11 +126,14 @@ class SortingSimulation:
 
     def reset(self):
         """Rebuild state while preserving viewer-bound model/data objects."""
-        fresh = type(self)(self.seed, len(self.items), self.speed, self.static)
+        fresh = type(self)(self.seed, len(self.items), self.speed, self.static,
+                           self.grasp_mode, self.friction, self.jaw_force)
         mujoco.mj_copyData(self.data, self.model, fresh.data)
         self.model.eq_data[:] = fresh.model.eq_data
         fresh.model, fresh.data = self.model, self.data
         fresh.ik = CartesianIK(self.model)
+        if fresh.contact_grip is not None:
+            fresh.contact_grip = ContactGrip(self.model)
         self.__dict__.update(fresh.__dict__)
 
     def _observe(self):
@@ -183,30 +198,43 @@ class SortingSimulation:
         distance, _, item = min(candidates, default=(math.inf, "", None))
         if distance > 0.012 or np.min(self.data.qpos[6:8]) < 0.02:
             return False
-        eid = self.model.equality("grasp_"+item.name).id
-        body = self.model.body(item.name).id
-        # Capture the actual relative pose; activation must not teleport fruit.
-        rotation = self.data.xmat[self.tool_id].reshape(3, 3)
-        self.model.eq_data[eid, 3:6] = rotation.T @ (self.data.xpos[body]-self.data.xpos[self.tool_id])
-        inv = self.data.xquat[self.tool_id].copy()
-        inv[1:] *= -1
-        quat = np.zeros(4)
-        mujoco.mju_mulQuat(quat, inv, self.data.xquat[body])
-        self.model.eq_data[eid, 6:10] = quat
-        self.data.eq_active[eid] = True
+        record = {"label": self.label, "time": round(self.data.time, 3),
+                  "error_mm": round(distance*1000, 3), "belt_direction": self.belt.direction}
+        if self.contact_grip is not None:
+            if not self.contact_grip.begin(self.data, item, self.tcp, self.position(item), record):
+                return False
+        else:
+            eid = self.model.equality("grasp_"+item.name).id
+            body = self.model.body(item.name).id
+            # Capture actual relative pose: do not teleport fruit on activation.
+            rotation = self.data.xmat[self.tool_id].reshape(3, 3)
+            self.model.eq_data[eid, 3:6] = rotation.T @ (self.data.xpos[body]-self.data.xpos[self.tool_id])
+            inv = self.data.xquat[self.tool_id].copy()
+            inv[1:] *= -1
+            quat = np.zeros(4)
+            mujoco.mju_mulQuat(quat, inv, self.data.xquat[body])
+            self.model.eq_data[eid, 6:10] = quat
+            self.data.eq_active[eid] = True
         item.state = "held"
         item.destination = self.label
         self.held = item
-        self.picks.append({"label": self.label, "time": round(self.data.time, 3),
-                           "error_mm": round(distance*1000, 3), "belt_direction": self.belt.direction})
+        self.picks.append(record)
         self.tracker.tracks.pop(self.track_id, None)
         self.plan = self.track_id = None
         self.enter("lift")
         return True
 
+    def _mark_grip_lost(self):
+        self.grip_losses += 1
+        self.held.state = "lost"
+        self.log("Physical grip lost")
+        self.held = None
+        self.stage = "grip_failed"
+
     def _release(self):
         item = self.held
-        self.data.eq_active[self.model.equality("grasp_"+item.name).id] = False
+        if self.contact_grip is None:
+            self.data.eq_active[self.model.equality("grasp_"+item.name).id] = False
         item.state = "falling"
         item.released_at = self.data.time
         self.held = None
@@ -266,7 +294,7 @@ class SortingSimulation:
                 target[2] = APPROACH_Z+(target[2]-APPROACH_Z)*q
                 self._command(target)
                 if q == 1 and np.linalg.norm(self.tcp-target) < 0.010:
-                    self.jaw_target = 0.027
+                    self.jaw_target = 0.032 if self.contact_grip is not None else 0.027
                     self.enter("close")
                 elif now-self.stage_at > 2:
                     self.cancel("descent tracking timeout")
@@ -275,11 +303,14 @@ class SortingSimulation:
                 if now-self.stage_at > 0.3:
                     if not self._attach():
                         self.missed += 1
-                        self.cancel("grip distance or jaw position verification failed")
+                        self.cancel("grip verification failed")
             return
         if self.stage == "lift":
             goal = self._lift_goal()
             if self._segment(goal, 1.1):
+                if self.contact_grip is not None and not self.contact_grip.lift_verified:
+                    self._mark_grip_lost()
+                    raise RuntimeError("Contact grasp failed to lift the fruit by 60 mm")
                 self.enter("transfer")
         elif self.stage == "transfer":
             x, y = BOXES[self.held.destination]
@@ -352,6 +383,12 @@ class SortingSimulation:
                 self.data.qpos[q+3:q+7] = (1, 0, 0, 0)
                 self.data.qvel[v:v+6] = (self.belt.direction*self.speed, 0, 0, 0, 0, 0)
         mujoco.mj_kinematics(self.model, self.data)
+        if self.contact_grip is not None and self.held is not None and self.stage != "release":
+            try:
+                self.contact_grip.update(self.data, self.held, self.tcp, self.position(self.held))
+            except RuntimeError:
+                self._mark_grip_lost()
+                raise
         self.peak_tracking_error = max(self.peak_tracking_error, float(np.linalg.norm(self.tcp-self.target_tcp)))
         for contact in self.data.contact:
             names = (self.model.geom(contact.geom1).name, self.model.geom(contact.geom2).name)
@@ -364,7 +401,11 @@ class SortingSimulation:
 
     def report(self):
         return {"seed": self.seed, "count": len(self.items), "speed_m_s": self.speed,
-                "static": self.static, "simulation_seconds": round(self.data.time, 3),
+                "static": self.static, "grasp_mode": self.grasp_mode,
+                "pad_friction": self.friction if self.contact_grip else None,
+                "jaw_force_limit_n": self.jaw_force if self.contact_grip else None,
+                "grip_losses": self.grip_losses, "equality_constraints": self.model.neq,
+                "simulation_seconds": round(self.data.time, 3),
                 "complete": self.complete, "stage": self.stage, "sorted": self.counts.copy(),
                 "items": [{"name": i.name, "label": i.label, "state": i.state,
                            "position_m": self.position(i).round(5).tolist(), "destination": i.destination} for i in self.items],
@@ -377,7 +418,7 @@ class SortingSimulation:
                 "warnings": sum(w.number for w in self.data.warning), "estopped": self.estopped,
                 "scope": {"observations": "synthetic, delayed 40ms, noisy, not YOLO inference",
                           "conveyor": "kinematic no-slip; no belt/friction dynamics",
-                          "grasp": "proximity and jaw-gated assisted weld; no friction grasp validation",
+                          "grasp": "bilateral pad contact and friction; no weld" if self.contact_grip is not None else "proximity and jaw-gated assisted weld; no friction grasp validation",
                           "release": "free-body gravity/contact; count after settling in correct bin"},
                 "events": self.events}
 
@@ -401,6 +442,9 @@ def main():
     parser.add_argument("--count", type=int, default=5)
     parser.add_argument("--speed", type=float, default=0.025, help="Meters/second, 0 < speed <= 0.06")
     parser.add_argument("--static", action="store_true")
+    parser.add_argument("--grasp-mode", choices=("assisted", "contact"), default="assisted")
+    parser.add_argument("--pad-friction", type=float, default=1.5)
+    parser.add_argument("--jaw-force", type=float, default=8.0, help="Per-jaw force limit in newtons")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--software-rendering", action="store_true")
     parser.add_argument("--seconds", type=float, default=120)
@@ -413,7 +457,8 @@ def main():
         os.environ["LIBGL_ALWAYS_SOFTWARE"] = "1"
         os.environ["__GLX_VENDOR_LIBRARY_NAME"] = "mesa"
     try:
-        sim = SortingSimulation(args.seed, args.count, args.speed, args.static)
+        sim = SortingSimulation(args.seed, args.count, args.speed, args.static,
+                                args.grasp_mode, args.pad_friction, args.jaw_force)
     except (ValueError, FileNotFoundError) as error:
         parser.error(str(error))
     error = None

@@ -50,6 +50,37 @@ class SortingTests(unittest.TestCase):
             self.assertEqual(item.state, "belt")
             self.assertAlmostEqual(sim.position(item)[0]-x, sim.speed*sim.data.time, places=10)
 
+    def test_contact_grasp_sorts_moving_fruit_without_welds(self):
+        from sorting.fr5_sorting import run
+        sim = self.make(grasp_mode="contact")
+        report = run(sim, 120)
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["sorted"], {"apple": 2, "orange": 2})
+        self.assertEqual(report["moving_pick_count"], 4)
+        self.assertEqual(report["grip_losses"], 0)
+        self.assertEqual(report["equality_constraints"], 0)
+        self.assertGreater(report["belt"]["reversals"], 0)
+        self.assertEqual(report["warnings"], 0)
+        for pick in report["picks"]:
+            self.assertTrue(pick["lift_verified"])
+            self.assertGreater(min(pick["normal_forces_at_capture_n"]), 0)
+
+    def test_frictionless_contact_detects_fruit_slipping_before_lift(self):
+        from sorting.fr5_sorting import run
+        sim = self.make(count=2, static=True, grasp_mode="contact", friction=0)
+        with self.assertRaisesRegex(RuntimeError, "Contact grasp lost"):
+            run(sim, 10)
+        report = sim.report()
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["grip_losses"], 1)
+        self.assertEqual(report["sorted"], {"apple": 0, "orange": 0})
+        self.assertFalse(report["picks"][0]["lift_verified"])
+        self.assertEqual(report["equality_constraints"], 0)
+        sim.reset()
+        self.assertEqual(sim.grasp_mode, "contact")
+        self.assertEqual(sim.friction, 0)
+        self.assertEqual(sim.grip_losses, 0)
+
     def test_dynamic_full_cycle_tracks_reverses_and_leaves_other_objects(self):
         from sorting.fr5_sorting import run
         sim = self.make()
