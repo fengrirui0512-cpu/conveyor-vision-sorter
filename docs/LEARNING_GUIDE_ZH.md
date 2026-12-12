@@ -470,8 +470,77 @@ FR5_ROS_TEST=1 FR5_DEVICE=0 .venv/bin/python -m unittest discover -s tests -p te
 
 建议先读 [启动文件](../ros2/fr5.launch.py)，再对照 [节点实现](../sorting/fr5_ros.py) 中的 `CHANNELS` 看每一次请求和回复，最后读 [抓取状态机](../sorting/fr5_sorting.py) 的 `_observe` 与 `_control`。
 
-## 15. 后续扩展路线
+## 15. MoveIt 2 规划与 RViz2 可视化
 
-完成相机检测后，可继续试验不同光照和果形，建立跨环境测试集，再接入碰撞规划并为 ROS 2 定义专用消息。
+### 在这台电脑上看演示
+
+在 VS Code 新建一个终端。先关闭第 14 节的演示，避免同一 ROS 域中有两套仿真。启动文件会选择对应的 Python 环境。
+
+```bash
+cd ~/project_6/conveyor-vision-sorter
+source /opt/ros/lyrical/setup.bash
+ros2 launch ros2/moveit.launch.py device:=0
+```
+
+1. 在 MuJoCo 窗口看夹取、移动和落箱。点击画面后按 `P` 暂停，按 `R` 从头开始，按 `V` 请求换向。
+2. 在 RViz2 看 FR5 的关节反馈、传送带、箱壁和水果。第一次抬起水果后会出现青绿色线，表示本次规划的工具中心点（TCP）路径。回位时会更新为回位路径。旋转视角观察夹爪和箱壁的间距。
+3. 结束后关闭 MuJoCo，查看 `.runtime/fr5/moveit.json`。每个水果正常对应一段 `transfer` 和一段 `return`。把 `moveit.plans` 的阶段、轨迹点数、时长与 `events` 对照，最后用 `sorted` 确认实际落箱数量。
+
+只想看 MuJoCo 时加 `rviz:=false`。只想看 RViz2 时加 `headless:=true`。没有 NVIDIA 显卡时改用 `device:=cpu`。域号默认是 47，新开一套实例需设置不同的 `domain` 和 `report`。
+
+### 新电脑首次准备
+
+开发分支为 `feature/fr5-moveit`。先按第 13、14 节准备环境、场景和 YOLO 权重，确认六节点演示正常。本次验证环境为 Ubuntu 26.04 x86-64、ROS 2 Lyrical 桌面环境和 MoveIt 2.15.2，需有 RViz2、robot_state_publisher 和可用的 ROS 软件源。
+
+```bash
+source /opt/ros/lyrical/setup.bash
+bash scripts/prepare_moveit.sh
+ros2 launch ros2/moveit.launch.py device:=0
+```
+
+准备脚本使用 apt 查询、下载缺少的依赖，并用 dpkg-deb 解压到 `.runtime/moveit/`，不会执行系统安装。启动文件给子进程添加本地库路径。已安装相应系统包的电脑也可直接使用系统包。URDF、网格、权重与二进制依赖都保留在本地。
+
+### 跟着一次抓取读代码
+
+- [模型配置](../sorting/fr5_description.py) 从本地 FR5 URDF 引用网格，补齐掌部、两根手指和滑动关节。SRDF 定义六轴规划组 `arm`，仅排除相邻连杆之间的自碰撞。
+- [规划客户端](../sorting/fr5_moveit.py) 通过 `/apply_planning_scene` 同步传送带及两只箱子的底板和四壁。每 20 毫秒仿真时间通过 `/check_state_validity` 检查实测和目标关节状态。夹指比 TCP 低 25 毫米，水果半径为 24 毫米，抓取点上调 4 毫米以保留名义间隙。
+- [状态机](../sorting/fr5_sorting.py) 沿用视觉跟踪和逆运动学处理跟随、下探、夹持、抬升、放下与撤离。搬运和回位时先检查目标，再调用 `/plan_kinematic_path`。MoveIt 用 OMPL 的 RRTConnect 求解六轴路径并进行时间参数化。MuJoCo 按轨迹时间插值执行，规划失败或状态无效就停止。搬运和下降放置时以附着球体表示被夹水果。
+- [启动文件](../ros2/moveit.launch.py) 启动原六节点、move_group、robot_state_publisher 和 RViz2。[RViz2 配置](../ros2/fr5.rviz) 使用 `base_link` 固定坐标系，机器人位姿来自 `/fr5/joint_states` 转换的 TF，场景和规划线来自 `/fr5/workcell`。动态水果与杂物的位置只用于显示和物理仿真，未作为实时更新的避障地图。
+
+### 复现实验
+
+在仓库根目录、已加载 ROS 环境的终端逐条执行。最后一条故意挡住箱子上方的目标位置，预期会报错并停止。
+
+```bash
+ros2 launch ros2/moveit.launch.py device:=0 headless:=true rviz:=false report:=.runtime/fr5/moveit-default.json
+ros2 launch ros2/moveit.launch.py device:=0 headless:=true rviz:=false seed:=12 speed:=0.035 report:=.runtime/fr5/moveit-fast.json
+ros2 launch ros2/moveit.launch.py device:=0 headless:=true rviz:=false static:=true count:=2 report:=.runtime/fr5/moveit-static.json
+ros2 launch ros2/moveit.launch.py device:=0 headless:=true rviz:=false blocked:=true report:=.runtime/fr5/moveit-blocked.json
+```
+
+| 场景 | 完成轨迹 | 检查次数 | 水果入箱 | 仿真秒 |
+|---|---:|---:|---:|---:|
+| 默认动态 | 8 | 3,260 | 4/4 | 32.502 |
+| 加速动态 | 8 | 3,532 | 4/4 | 35.222 |
+| 静态 | 4 | 1,636 | 2/2 | 16.302 |
+| 放置目标被占用 | 0 | 273 | 0，已拦截 | 2.720 |
+
+对照[实测记录](fr5_moveit_results.json)。前三组均无抓空、掉落和 MuJoCo 数值警告。阻挡测试中 `complete` 为 false，`moveit.collisions` 中有 `test_barrier`，`plans` 为空。这个例子演示目标不可达时的拒绝行为。规划有随机性，重复实验的耗时和轨迹点数可能变化。
+
+运行自动验收，包括模型、正常分拣和阻挡用例。使用 ROS 域 52。
+
+```bash
+FR5_MOVEIT_TEST=1 FR5_DEVICE=0 .venv/bin/python -m unittest discover -s tests -p test_fr5_moveit.py -v
+```
+
+### 如何读启动日志
+
+本机 move_group 会输出 `No 3D sensor plugin(s) defined` 和 `No controller_names specified`。该配置使用已知几何体构建静态场景，由 MuJoCo 执行关节轨迹，未启用深度传感器 OctoMap 或硬件控制器。遇到 `Missing MoveIt service` 或 `MoveIt planning failed` 时，检查启动日志和报告，不能把这类错误当作正常完成。碰撞检测按离散状态采样，结果仅适用于当前仿真。
+
+延伸阅读可看 [MoveIt 规划流程](https://moveit.picknik.ai/main/doc/examples/motion_planning_pipeline/motion_planning_pipeline_tutorial.html)与[规划场景和碰撞检查](https://moveit.picknik.ai/main/doc/examples/planning_scene/planning_scene_tutorial.html)。
+
+## 16. 后续扩展路线
+
+完成相机检测后，可继续试验不同光照和果形，建立跨环境测试集，再验证动态障碍物重规划并为 ROS 2 定义专用消息。
 
 官方参考：[MuJoCo Python](https://mujoco.readthedocs.io/en/stable/python.html)、[MuJoCo MJCF](https://mujoco.readthedocs.io/en/stable/XMLreference.html)、[法奥 ROS2 模型库](https://github.com/FAIR-INNOVATION/frcobot_ros2)。

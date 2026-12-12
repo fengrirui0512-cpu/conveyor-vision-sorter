@@ -12,7 +12,7 @@ DEFAULTS = dict(headless="false", device="cpu", seed="7", count="5", speed="0.02
                 static="false", seconds="120", domain="47", report=".runtime/fr5/ros2.json")
 
 
-def processes(context):
+def processes(context, extra_env=None):
     args = {key: LaunchConfiguration(key).perform(context) for key in DEFAULTS}
     for key in ("static", "headless"):
         if args[key] not in ("true", "false"):
@@ -24,6 +24,7 @@ def processes(context):
     env = dict(ROS_DOMAIN_ID=args["domain"], ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST",
                FR5_SEED=args["seed"], FR5_COUNT=args["count"], FR5_DEVICE=args["device"],
                LIBGL_ALWAYS_SOFTWARE="1", YOLO_CONFIG_DIR=str(ROOT/".runtime/yolo"))
+    env.update(extra_env or {})
     actions = []
     for role in ("camera", "yolo", "tracker", "planner", "controller", "simulation"):
         cmd = [str(ROOT/".venv/bin/python"), "-u", "-m", "sorting.fr5_ros", role]

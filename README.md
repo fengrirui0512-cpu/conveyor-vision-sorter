@@ -12,6 +12,7 @@
 - [MuJoCo 相机检测与分拣操作](docs/LEARNING_GUIDE_ZH.md#12-mujoco-相机检测)
 - [三维相机数据生成、YOLO 训练与运行](docs/LEARNING_GUIDE_ZH.md#13-用三维相机训练-yolo-并分拣) · [实测结果](docs/fr5_yolo_results.json)
 - [ROS 2 六节点联合仿真与检测画面](docs/LEARNING_GUIDE_ZH.md#14-ros-2-联合仿真) · [三组验收记录](docs/fr5_ros2_results.json)
+- [MoveIt 2 规划、碰撞测试与 RViz2 操作](docs/LEARNING_GUIDE_ZH.md#15-moveit-2-规划与-rviz2-可视化) · [规划验收记录](docs/fr5_moveit_results.json)
 
 Linux 首次准备，在本仓库根目录执行：
 
