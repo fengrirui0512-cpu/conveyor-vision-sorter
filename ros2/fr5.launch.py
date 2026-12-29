@@ -9,20 +9,24 @@ from launch.substitutions import LaunchConfiguration
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS = dict(headless="false", device="cpu", seed="7", count="5", speed="0.025",
+                weights="models/fr5-yolo11n.pt", kalman="false", variation="0",
                 continuous="false", static="false", seconds="120", domain="47", report=".runtime/fr5/ros2.json")
 
 
 def processes(context, extra_env=None):
     args = {key: LaunchConfiguration(key).perform(context) for key in DEFAULTS}
-    for key in ("static", "headless", "continuous"):
+    if int(args["variation"]) < 0:
+        raise ValueError("variation must be a nonnegative camera seed")
+    for key in ("static", "headless", "continuous", "kalman"):
         if args[key] not in ("true", "false"):
             raise ValueError(f"{key} must be true or false")
-    for file in (".venv/bin/python", ".venv-fr5/bin/python", "models/fr5-yolo11n.pt",
+    for file in (".venv/bin/python", ".venv-fr5/bin/python", args["weights"],
                  ".runtime/fr5/scene.xml"):
         if not (ROOT/file).is_file():
             raise FileNotFoundError(f"Missing {file}, see learning guide section 14")
     env = dict(ROS_DOMAIN_ID=args["domain"], ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST",
                FR5_SEED=args["seed"], FR5_COUNT=args["count"], FR5_DEVICE=args["device"],
+               FR5_WEIGHTS=args["weights"], FR5_KALMAN=args["kalman"], FR5_VARIATION=args["variation"],
                LIBGL_ALWAYS_SOFTWARE="1", YOLO_CONFIG_DIR=str(ROOT/".runtime/yolo"))
     env.update(extra_env or {})
     actions = []

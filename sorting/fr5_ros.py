@@ -10,6 +10,8 @@ import sys
 import time
 
 from .fr5_ik import CartesianIK, IKError
+from .fr5_filter import KalmanTracker
+from .fr5_randomize import vary_camera, vary_frame
 from .fr5_scene import BELT_CAMERA, create_scene
 from .fr5_sim import mujoco, np
 from .fr5_vision import HEIGHT, LABELS, WIDTH, annotated_frame, belt_points, project_boxes
@@ -60,6 +62,7 @@ def camera(node, model, stack):
     data = mujoco.MjData(model)
     renderer = stack.enter_context(mujoco.Renderer(model, height=HEIGHT, width=WIDTH))
     pub = node.create_publisher(Image, "image_raw", 2)
+    variation = int(os.getenv("FR5_VARIATION", "0"))
 
     def render(msg):
         state = json.loads(msg.data)
@@ -68,8 +71,12 @@ def camera(node, model, stack):
             data.mocap_pos[:] = state["mocap"]
         mujoco.mj_forward(model, data)
         renderer.update_scene(data, camera=BELT_CAMERA)
+        rgb = renderer.render()
+        if variation:
+            rng = np.random.default_rng([variation, state["seq"]])
+            rgb = vary_frame(rgb, rng)
         image = Image(height=HEIGHT, width=WIDTH, encoding="rgb8", step=3*WIDTH,
-                      data=renderer.render().tobytes())
+                      data=rgb.tobytes())
         image.header.frame_id = BELT_CAMERA
         image.header.stamp.sec, image.header.stamp.nanosec = divmod(state["seq"], 10**9)
         publish_reply(pub, image)
@@ -82,7 +89,7 @@ def yolo(node, stack):
     env.pop("PYTHONPATH", None)
     worker = subprocess.Popen(
         [".venv-fr5/bin/python", "-m", "sorting.fr5_inference",
-         "models/fr5-yolo11n.pt", os.environ["FR5_DEVICE"]],
+         os.getenv("FR5_WEIGHTS", "models/fr5-yolo11n.pt"), os.environ["FR5_DEVICE"]],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
 
     def close():
@@ -126,12 +133,13 @@ def tracking(node, model):
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     points = belt_points(model, data)
-    tracker = Tracker()
+    tracker_type = KalmanTracker if os.getenv("FR5_KALMAN") == "true" else Tracker
+    tracker = tracker_type()
 
     def update(boxes, stamp, epoch, active, reset):
         nonlocal tracker
         if reset:
-            tracker = Tracker()
+            tracker = tracker_type()
         # The simulator retires a track after physical grip confirmation.
         for key in set(tracker.tracks).difference(active):
             tracker.tracks.pop(key)
@@ -248,6 +256,8 @@ class Sensors:
 
     def report(self):
         return dict(frames=self.frames, processed=self.accepted, detections=dict(self.labels),
+                    weights=os.getenv("FR5_WEIGHTS", "models/fr5-yolo11n.pt"),
+                    kalman=os.getenv("FR5_KALMAN") == "true", variation=int(os.getenv("FR5_VARIATION", "0")),
                     ros_replies=dict(self.bus.calls), device=os.environ["FR5_DEVICE"])
 
     def close(self):
@@ -345,6 +355,9 @@ def main():
                                       int(os.environ["FR5_COUNT"]), "contact",
                                       dynamic=os.getenv("FR5_DYNAMIC") == "true")
                 model = mujoco.MjModel.from_xml_string(xml)
+                variation = int(os.getenv("FR5_VARIATION", "0"))
+                if variation and role in ("camera", "tracker"):
+                    vary_camera(model, variation)
                 if role == "camera":
                     camera(node, model, stack)
                 elif role == "tracker":

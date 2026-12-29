@@ -49,3 +49,29 @@ class ScoringTests(unittest.TestCase):
         sim.reset()
         self.assertTrue(sim.continuous)
         self.assertEqual(sim.handoffs, 0)
+
+
+@unittest.skipUnless(importlib.util.find_spec("numpy"), "Needs numpy")
+class FilterTests(unittest.TestCase):
+    def test_noise_reduction_and_invalidation(self):
+        import numpy as np
+        from sorting.fr5_filter import KalmanTracker
+        from sorting.tracking import Detection
+
+        tracker, rng = KalmanTracker(), np.random.default_rng(11)
+        raw, smoothed = [], []
+        for frame in range(100):
+            t = frame*.04
+            x = -500 + t*25
+            z = x+rng.normal(0, 1.5)
+            tracker.update([Detection("apple", z, -250, t)], t, 1)
+            raw.append(z-x)
+            smoothed.append(tracker.tracks[1].x-x)
+        self.assertLess(np.std(smoothed), np.std(raw)*.75)
+        self.assertAlmostEqual(tracker.tracks[1].vx, 25, delta=6)
+        tracker.update([Detection("apple", -400, -250, 4.)], 4., 2)
+        self.assertEqual((tracker.tracks[1].vx, tracker.tracks[1].hits), (0, 1))
+        tracker.update([], 4.04, 2)
+        self.assertFalse(tracker.filters)
+        tracker.update([], 4.50, 2)
+        self.assertFalse(tracker.tracks)
