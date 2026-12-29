@@ -64,6 +64,8 @@ def camera(node, model, stack):
     def render(msg):
         state = json.loads(msg.data)
         data.qpos[:] = state["qpos"]
+        if model.nmocap:
+            data.mocap_pos[:] = state["mocap"]
         mujoco.mj_forward(model, data)
         renderer.update_scene(data, camera=BELT_CAMERA)
         image = Image(height=HEIGHT, width=WIDTH, encoding="rgb8", step=3*WIDTH,
@@ -242,7 +244,7 @@ class Sensors:
         joints.header.stamp = clock.clock
         self.bus.joints.publish(joints)
         return self.bus.call("scene", stamp_ns=stamp,
-                             qpos=data.qpos.tolist())["boxes"]
+                             qpos=data.qpos.tolist(), mocap=data.mocap_pos.tolist())["boxes"]
 
     def report(self):
         return dict(frames=self.frames, processed=self.accepted, detections=dict(self.labels),
@@ -340,7 +342,8 @@ def main():
                 planning(node)
             else:
                 xml, _ = create_scene(int(os.environ["FR5_SEED"]),
-                                      int(os.environ["FR5_COUNT"]), "contact")
+                                      int(os.environ["FR5_COUNT"]), "contact",
+                                      dynamic=os.getenv("FR5_DYNAMIC") == "true")
                 model = mujoco.MjModel.from_xml_string(xml)
                 if role == "camera":
                     camera(node, model, stack)

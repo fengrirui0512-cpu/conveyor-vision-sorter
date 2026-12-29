@@ -44,7 +44,7 @@ class FR5Planner(InterceptPlanner):
 
 class SortingSimulation:
     def __init__(self, seed=7, count=5, speed=0.025, static=False,
-                 grasp_mode="assisted", friction=1.5, jaw_force=8.0, *, vision="synthetic",
+                 grasp_mode="assisted", friction=1.5, jaw_force=8.0, *, vision="synthetic", dynamic=False,
                  weights=Path("models/fr5-yolo11n.pt"), yolo_device="cpu"):
         if not math.isfinite(speed) or not 0 < speed <= 0.06:
             raise ValueError("Belt speed must be 0 < speed <= 0.06 meters/second")
@@ -57,8 +57,9 @@ class SortingSimulation:
         if not math.isfinite(jaw_force) or not 0 < jaw_force <= 20:
             raise ValueError("Jaw force limit must be finite and 0 < force <= 20 N")
         self.grasp_mode, self.friction, self.jaw_force = grasp_mode, friction, jaw_force
-        xml, self.items = create_scene(seed, count, grasp_mode, friction, jaw_force)
+        xml, self.items = create_scene(seed, count, grasp_mode, friction, jaw_force, dynamic=dynamic)
         self.seed, self.speed, self.static = seed, speed, static
+        self.dynamic = dynamic
         self.model = mujoco.MjModel.from_xml_string(xml)
         self.data = mujoco.MjData(self.model)
         self.contact_grip = ContactGrip(self.model) if grasp_mode == "contact" else None
@@ -164,7 +165,7 @@ class SortingSimulation:
     def reset(self):
         """Rebuild state while preserving viewer-bound model/data objects."""
         fresh = type(self)(self.seed, len(self.items), self.speed, self.static,
-                           self.grasp_mode, self.friction, self.jaw_force)
+                           self.grasp_mode, self.friction, self.jaw_force, dynamic=self.dynamic)
         mujoco.mj_copyData(self.data, self.model, fresh.data)
         self.model.eq_data[:] = fresh.model.eq_data
         fresh.model, fresh.data = self.model, self.data
@@ -425,6 +426,8 @@ class SortingSimulation:
             self.data.qpos[q+2] = BELT_TOP+RADIUS
             self.data.qpos[q+3:q+7] = (1, 0, 0, 0)
             self.data.qvel[v:v+6] = (self.belt.direction*self.speed, 0, 0, 0, 0, 0)
+        if self.dynamic and self.motion is not None:
+            self.motion.move_gate(self)
         mujoco.mj_forward(self.model, self.data)
         if now+1e-9 >= self.control_at:
             self.control_at += 0.02
@@ -461,6 +464,9 @@ class SortingSimulation:
         self.peak_tracking_error = max(self.peak_tracking_error, float(np.linalg.norm(self.tcp-self.target_tcp)))
         for contact in self.data.contact:
             names = (self.model.geom(contact.geom1).name, self.model.geom(contact.geom2).name)
+            if self.dynamic and "moving_gate" in names and contact.dist <= 0:
+                self.motion.stats["gate_contacts"] += 1
+                raise RuntimeError(f"Physical contact with moving gate: {names}")
             if any(n.endswith("_mesh") or n == "gripper_palm" for n in names):
                 if -contact.dist > self.max_robot_penetration:
                     self.worst_robot_contact = {"geoms": names, "time": round(self.data.time, 3), "stage": self.stage}
@@ -560,7 +566,8 @@ def main(connect=None):
     try:
         sim = SortingSimulation(args.seed, args.count, args.speed, args.static,
                                 args.grasp_mode, args.pad_friction, args.jaw_force, vision=args.vision,
-                                weights=args.weights, yolo_device=args.yolo_device)
+                                weights=args.weights, yolo_device=args.yolo_device,
+                                dynamic=connect is not None and os.getenv("FR5_DYNAMIC") == "true")
         if connect:
             connect(sim)
     except (ValueError, FileNotFoundError) as error:
