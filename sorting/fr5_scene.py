@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import random
 import xml.etree.ElementTree as ET
 
-from .fr5_sim import ROOT
+from .fr5_description import CACHE
 
 
 BELT_X = (-0.70, -0.26)
@@ -35,7 +35,7 @@ class Item:
 def create_scene(seed=7, count=5, grasp_mode="assisted", friction=1.5, jaw_force=8.0, *, dynamic=False):
     if not 2 <= count <= 6:
         raise ValueError("3D scene count must be 2..6")
-    source = ROOT / ".runtime" / "fr5" / "scene.xml"
+    source = CACHE / "scene.xml"
     if not source.is_file():
         raise FileNotFoundError("Run python scripts/prepare_fr5.py first")
     tree = ET.parse(source)
