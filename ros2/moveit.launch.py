@@ -37,7 +37,7 @@ def processes(context):
     }.items():
         env[key] = os.pathsep.join([str(p) for p in paths if p.exists()] + [os.getenv(key, "")])
     config = ROOT/".runtime"/("moveit-"+str(int(args["domain"]))+".yaml")
-    params = parameters()
+    params = parameters(continuous=LaunchConfiguration("continuous").perform(context) == "true")
     config.write_text(yaml.safe_dump({
         "/move_group": {"ros__parameters": params},
         "/robot_state_publisher": {"ros__parameters": dict(

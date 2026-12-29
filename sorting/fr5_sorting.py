@@ -44,7 +44,7 @@ class FR5Planner(InterceptPlanner):
 
 class SortingSimulation:
     def __init__(self, seed=7, count=5, speed=0.025, static=False,
-                 grasp_mode="assisted", friction=1.5, jaw_force=8.0, *, vision="synthetic", dynamic=False,
+                 grasp_mode="assisted", friction=1.5, jaw_force=8.0, *, vision="synthetic", dynamic=False, continuous=False,
                  weights=Path("models/fr5-yolo11n.pt"), yolo_device="cpu"):
         if not math.isfinite(speed) or not 0 < speed <= 0.06:
             raise ValueError("Belt speed must be 0 < speed <= 0.06 meters/second")
@@ -60,6 +60,9 @@ class SortingSimulation:
         xml, self.items = create_scene(seed, count, grasp_mode, friction, jaw_force, dynamic=dynamic)
         self.seed, self.speed, self.static = seed, speed, static
         self.dynamic = dynamic
+        self.continuous = continuous
+        self.handoffs = 0
+        self.stage_seconds = {}
         self.model = mujoco.MjModel.from_xml_string(xml)
         self.data = mujoco.MjData(self.model)
         self.contact_grip = ContactGrip(self.model) if grasp_mode == "contact" else None
@@ -81,7 +84,7 @@ class SortingSimulation:
         if not static:
             self.belt.start(1, 0)
         self.tracker = Tracker(gate=45, ttl=0.25)
-        self.planner = FR5Planner(xmin=-650 if static else -600, xmax=-300,
+        self.planner = FR5Planner(xmin=-650 if static or continuous else -600, xmax=-300,
                                         ymin=BELT_Y[0]*1000, ymax=BELT_Y[1]*1000,
                                         arm_speed=300, max_age=0.16)
         self.random = random.Random(seed+100)
@@ -141,6 +144,8 @@ class SortingSimulation:
         self.events.append({"time": round(self.data.time, 3), "stage": self.stage, "message": message})
 
     def enter(self, stage):
+        self.stage_seconds[self.stage] = (self.stage_seconds.get(self.stage, 0.)
+                                          + self.data.time-self.stage_at)
         self.stage, self.stage_at = stage, self.data.time
         self.segment_start = self.tcp.copy()
         self.log(stage)
@@ -165,7 +170,8 @@ class SortingSimulation:
     def reset(self):
         """Rebuild state while preserving viewer-bound model/data objects."""
         fresh = type(self)(self.seed, len(self.items), self.speed, self.static,
-                           self.grasp_mode, self.friction, self.jaw_force, dynamic=self.dynamic)
+                           self.grasp_mode, self.friction, self.jaw_force, dynamic=self.dynamic,
+                           continuous=self.continuous)
         mujoco.mj_copyData(self.data, self.model, fresh.data)
         self.model.eq_data[:] = fresh.model.eq_data
         fresh.model, fresh.data = self.model, self.data
@@ -236,10 +242,10 @@ class SortingSimulation:
         self.arm_target = self.ik.solve(self.target_tcp, self.arm_target, self.data.qpos)
 
     def _segment(self, destination, seconds):
-        if self.motion is not None and self.stage in ("transfer", "return"):
+        if self.motion is not None and self.stage in ("transfer", "return", "handoff"):
             return self.motion.follow(self, destination)
         q = min(1, (self.data.time-self.stage_at)/seconds)
-        s = q*q*(3-2*q)
+        s = q**3*(10-15*q+6*q*q) if self.continuous else q*q*(3-2*q)
         self._command(self.segment_start+(np.asarray(destination)-self.segment_start)*s)
         return q == 1 and np.linalg.norm(self.tcp-destination) < 0.012
 
@@ -321,6 +327,19 @@ class SortingSimulation:
                 item.state = "lost"
                 self.log(f"Drop failed: {item.name}")
 
+    def _next_overhead(self):
+        # Only pre-position the empty hand. A new observation and intercept
+        # are still required at arrival, including after a direction change.
+        now = self.data.time
+        track = self.planner.select_approach_target(self.tracker.tracks, now, tuple(self.tcp[:2]*1000))
+        if track is None or self.tracker.epoch != self.belt.epoch:
+            return False
+        x, y = self.planner.predict(track, now+1.45, self.camera_velocity)
+        self.overhead = np.array([np.clip(x/1000, -.55, -.33), y/1000, APPROACH_Z])
+        self.handoffs += 1
+        self.enter("handoff")
+        return True
+
     def _control(self):
         now = self.data.time
         self._check_bins()
@@ -346,7 +365,7 @@ class SortingSimulation:
                 return
             stable = (self.static or self.belt.direction != 0) and self.tracker.epoch == self.belt.epoch
             if self.stage == "approach":
-                if not -0.63 <= target[0] <= -0.27:
+                if not (-.665 if self.continuous else -.63) <= target[0] <= -.27:
                     self.cancel("target left reachable pickup zone")
                     return
                 target[2] = APPROACH_Z
@@ -358,7 +377,7 @@ class SortingSimulation:
                         track, now+0.9, self.belt.epoch, self.camera_velocity)
                     self.enter("descend")
             elif self.stage == "descend":
-                q = min(1, (now-self.stage_at)/0.65)
+                q = min(1, (now-self.stage_at)/(.50 if self.continuous else .65))
                 target[2] = APPROACH_Z+(target[2]-APPROACH_Z)*q
                 self._command(target)
                 if q == 1 and np.linalg.norm(self.tcp-target) < 0.010:
@@ -368,14 +387,14 @@ class SortingSimulation:
                     self.cancel("descent tracking timeout")
             elif self.stage == "close":
                 self._command(target)
-                if now-self.stage_at > 0.3:
+                if now-self.stage_at > (.22 if self.continuous else .3):
                     if not self._attach():
                         self.missed += 1
                         self.cancel("grip verification failed")
             return
         if self.stage == "lift":
             goal = self._lift_goal()
-            if self._segment(goal, 1.1):
+            if self._segment(goal, .74 if self.continuous else 1.1):
                 if self.contact_grip is not None and not self.contact_grip.lift_verified:
                     self._mark_grip_lost()
                     raise RuntimeError("Contact grasp failed to lift the fruit by 60 mm")
@@ -386,16 +405,21 @@ class SortingSimulation:
                 self.enter("lower")
         elif self.stage == "lower":
             x, y = BOXES[self.held.destination]
-            if self._segment((x, y, 0.31), 0.9):
+            if self._segment((x, y, 0.31), .54 if self.continuous else .9):
                 self.jaw_target = 0
                 self.enter("release")
         elif self.stage == "release":
-            if now-self.stage_at > 0.3 and np.max(self.data.qpos[6:8]) < 0.005:
+            if now-self.stage_at > (.16 if self.continuous else .3) and np.max(self.data.qpos[6:8]) < 0.005:
                 self._release()
         elif self.stage in ("retreat", "recover"):
             goal = self._lift_goal()
-            if self._segment(goal, 0.9):
+            if self._segment(goal, .54 if self.continuous else .9):
+                if self.continuous and self.stage == "retreat" and self._next_overhead():
+                    return
                 self.enter("return")
+        elif self.stage == "handoff":
+            if self._segment(self.overhead, 1.6):
+                self.enter("idle")
         elif self.stage == "return":
             if self._segment(self.home_tcp, 1.8):
                 self.enter("idle")
@@ -475,7 +499,12 @@ class SortingSimulation:
             raise RuntimeError("Nonfinite state or MuJoCo numerical warning")
 
     def report(self):
-        return {"seed": self.seed, "count": len(self.items), "speed_m_s": self.speed,
+        times = self.stage_seconds.copy()
+        times[self.stage] = times.get(self.stage, 0.)+self.data.time-self.stage_at
+        return {"continuous": self.continuous, "handoffs": self.handoffs,
+                "stage_seconds": {k: round(v, 3) for k, v in times.items()},
+                "sorted_per_minute": round(sum(self.counts.values())*60/self.data.time, 3) if self.data.time else None,
+                "seed": self.seed, "count": len(self.items), "speed_m_s": self.speed,
                 "static": self.static, "grasp_mode": self.grasp_mode,
                 "moveit": self.motion.stats if self.motion else None,
                 "vision": self.vision, "camera_metrics": self.camera.report() if self.camera else None,
@@ -542,6 +571,7 @@ def main(connect=None):
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--count", type=int, default=5)
     parser.add_argument("--speed", type=float, default=0.025, help="Meters/second, 0 < speed <= 0.06")
+    parser.add_argument("--continuous", action="store_true")
     parser.add_argument("--static", action="store_true")
     parser.add_argument("--vision", choices=("synthetic", "rgb", "yolo"), default="synthetic")
     parser.add_argument("--weights", type=Path, default=Path("models/fr5-yolo11n.pt"))
@@ -567,6 +597,7 @@ def main(connect=None):
         sim = SortingSimulation(args.seed, args.count, args.speed, args.static,
                                 args.grasp_mode, args.pad_friction, args.jaw_force, vision=args.vision,
                                 weights=args.weights, yolo_device=args.yolo_device,
+                                continuous=args.continuous,
                                 dynamic=connect is not None and os.getenv("FR5_DYNAMIC") == "true")
         if connect:
             connect(sim)

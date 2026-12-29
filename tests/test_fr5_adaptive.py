@@ -33,3 +33,19 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(scores["sorting"]["correct"], 0)
         self.assertEqual(report["missed_picks"], 0)
         self.assertTrue(all(i["label"] != i["actual_bin"] for i in report["items"]))
+
+    def test_handoff_reacquires_before_descending_and_returns_home(self):
+        from sorting.fr5_sorting import SortingSimulation, run
+
+        sim = SortingSimulation(count=2, static=True, grasp_mode="contact", continuous=True)
+        report = run(sim, 30)
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["handoffs"], 1)
+        self.assertAlmostEqual(sum(report["stage_seconds"].values()), report["simulation_seconds"], 3)
+        stages = [e["stage"] for e in report["events"] if e["stage"] == e["message"]]
+        i = stages.index("handoff")
+        self.assertEqual(stages[i:i+4], ["handoff", "idle", "approach", "descend"])
+        self.assertEqual(stages[-2:], ["return", "idle"])
+        sim.reset()
+        self.assertTrue(sim.continuous)
+        self.assertEqual(sim.handoffs, 0)

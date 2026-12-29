@@ -9,12 +9,12 @@ from launch.substitutions import LaunchConfiguration
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS = dict(headless="false", device="cpu", seed="7", count="5", speed="0.025",
-                static="false", seconds="120", domain="47", report=".runtime/fr5/ros2.json")
+                continuous="false", static="false", seconds="120", domain="47", report=".runtime/fr5/ros2.json")
 
 
 def processes(context, extra_env=None):
     args = {key: LaunchConfiguration(key).perform(context) for key in DEFAULTS}
-    for key in ("static", "headless"):
+    for key in ("static", "headless", "continuous"):
         if args[key] not in ("true", "false"):
             raise ValueError(f"{key} must be true or false")
     for file in (".venv/bin/python", ".venv-fr5/bin/python", "models/fr5-yolo11n.pt",
@@ -36,7 +36,7 @@ def processes(context, extra_env=None):
             cmd.extend(["--grasp-mode", "contact", "--software-rendering"])
             for key in ("seed", "count", "speed", "seconds", "report"):
                 cmd.extend(["--"+key, args[key]])
-            for key in ("static", "headless"):
+            for key in ("static", "headless", "continuous"):
                 if args[key] == "true":
                     cmd.append("--"+key)
         actions.append(ExecuteProcess(cmd=cmd, name=role, cwd=str(ROOT), additional_env=local,
