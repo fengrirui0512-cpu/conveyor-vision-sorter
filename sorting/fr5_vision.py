@@ -52,9 +52,19 @@ def annotated_frame(rgb, boxes):
 
     image = Image.fromarray(rgb)
     draw = ImageDraw.Draw(image)
+    colors = {"apple": "#ff8996", "orange": "#ffc35a", "other": "#86caff"}
     for label, x0, y0, x1, y1 in boxes:
-        draw.rectangle((x0, y0, x1, y1), outline="white", width=2)
-        draw.text((x0, max(0, y0-13)), label, fill="white", stroke_width=1, stroke_fill="black")
+        color = colors[label]
+        draw.rectangle((x0, y0, x1, y1), outline=color, width=2)
+        width = int(draw.textlength(label))+7
+        x = min(x0, image.width-width)
+        y = y0-15
+        # A label above a lower fruit can cover another detection.
+        if y < 0 or any(left < x+width and right > x and top < y0 and bottom > y
+                        for _, left, top, right, bottom in boxes):
+            y = min(y1+1, image.height-15)
+        draw.rectangle((x, y, x+width, y+14), fill=color)
+        draw.text((x+3, y), label, fill="#0c1726")
     return image
 
 

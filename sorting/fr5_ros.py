@@ -81,6 +81,13 @@ def camera(node, model, stack):
     pub = node.create_publisher(Image, "image_raw", 2)
     variation = int(os.getenv("FR5_VARIATION", "0"))
 
+    panel = os.getenv("FR5_PANEL") == "true"
+    if panel:
+        overview = node.create_publisher(Image, "overview", 2)
+        wide = stack.enter_context(mujoco.Renderer(model, height=396, width=704))
+        cam = mujoco.MjvCamera()
+        cam.lookat[:] = [-.35, -.04, .345]
+        cam.distance, cam.azimuth, cam.elevation = 1.49, 123, -28
     depth_enabled = os.getenv("FR5_DEPTH") == "true"
     if depth_enabled:
         depth_pub = node.create_publisher(Image, "depth", 4)
@@ -114,6 +121,14 @@ def camera(node, model, stack):
             if cloud_pub.get_subscription_count():
                 cloud_pub.publish(point_cloud(image.header.stamp, cloud_xyz(*calibration, depth)))
         publish_reply(pub, image)
+        if panel and overview.get_subscription_count() and state["seq"] % 80000000 == 0:
+            wide.update_scene(data, camera=cam)
+            rgb = wide.render()
+            view = Image(height=rgb.shape[0], width=rgb.shape[1], encoding="rgb8",
+                         step=3*rgb.shape[1], data=rgb.tobytes())
+            view.header.stamp = image.header.stamp
+            view.header.frame_id = "overview"
+            overview.publish(view)
 
     node.create_subscription(String, "scene", render, 2)
 
@@ -384,7 +399,15 @@ def simulation(node):
         sim.events.clear()
         sim.log("ROS 2 camera, YOLO, tracking, planning and IK connected")
 
-    sort(connect=connect)
+    if os.getenv("FR5_PANEL") == "true":
+        from .fr5_operator import operator_loop
+
+        def interactive(sim, seconds):
+            operator_loop(node, sim, seconds, connect)
+
+        sort(connect=connect, interactive=interactive)
+    else:
+        sort(connect=connect)
 
 
 def main():

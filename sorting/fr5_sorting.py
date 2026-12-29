@@ -568,7 +568,7 @@ def sorting_viewer(sim, commands):
             thread.join(timeout=5)
 
 
-def main(connect=None):
+def main(connect=None, interactive=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--count", type=int, default=5)
@@ -607,7 +607,9 @@ def main(connect=None):
         parser.error(str(error))
     error = None
     try:
-        if args.headless:
+        if interactive is not None:
+            interactive(sim, args.seconds)
+        elif args.headless:
             run(sim, args.seconds)
         else:
             commands = SimpleQueue()
@@ -655,7 +657,7 @@ def main(connect=None):
     if args.camera_preview and sim.camera.last_frame is not None:
         sim.camera.save_frame(args.camera_preview)
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    if error or (args.headless and not sim.complete):
+    if error or (args.headless and interactive is None and not sim.complete):
         raise SystemExit(1)
 
 
