@@ -1,6 +1,8 @@
 # FR5 三维分拣项目学习手册
 
-2026-12-12 更新。建议先看演示，再按本文顺序学习。
+想直接看最新版本，请跳到[第 20 节的工作台](#20-启动分拣工作台)。想重做训练，先读第 13 节，再读第 19 节。第 16 至 21 节分别对应本轮六项优化。
+
+本轮开发分支为 `feature/fr5-adaptive-sorting`。前文保留各功能最初开发时的分支名，在本分支可以运行所有示例。
 
 ## 1. 先知道交付了什么
 
@@ -123,28 +125,29 @@ python scripts/export_fr5_demo.py --software-rendering
 
 ```mermaid
 flowchart LR
-    A[合成检测] --> B[关联目标并估计速度]
+    A[合成观测或相机检测] --> B[关联目标并估计速度]
     B --> C[安全高度跟随]
     C --> D[检查换向时间窗口]
     D --> E[下降并闭爪]
     E --> F[确认距离和夹爪位置]
-    F --> G[辅助约束夹持并抬升]
+    F --> G[接触夹持或辅助约束并抬升]
     G --> H[搬运到分类箱]
-    H --> I[张爪解除约束]
+    H --> I[张爪释放]
     I --> J[确认实际落箱]
-    J --> K[撤离和复位]
+    J --> K[撤离和复位或衔接下一目标]
 ```
 
 | 代码阶段 | 含义 | 进入下一阶段的主要条件 |
 |---|---|---|
-| `idle` | 等待合格目标 | 类别正确，观测足够新且连续命中 |
+| `idle` | 等待合格目标 | 预测类别为苹果或橙子，观测足够新且连续命中 |
 | `approach` | 高处跟随 | 末端对齐，运动状态稳定，换向窗口足够 |
 | `descend` | 下降 | 实际 TCP 接近目标，且运动版本未失效 |
 | `close` | 闭爪确认 | 实际夹爪位置满足条件，水果距离 TCP ≤12 mm |
 | `lift` | 抬升并向内收 | 避免远端垂直抬升超出可达范围 |
 | `transfer` / `lower` | 搬运并下降到箱口 | 实际 TCP 到达阶段目标附近 |
-| `release` | 张爪释放 | 实际夹爪张开后解除约束 |
+| `release` | 张爪释放 | 夹爪已张开，辅助模式下解除约束 |
 | `retreat` / `return` | 抬升撤离、复位 | 回到待机位置 |
+| `handoff` | 连续模式空手移动到候选位置上方 | 到达后重新选择目标和计算拦截点 |
 | `recover` | 抓取取消后的恢复 | 先安全抬升，再回待机位置重新选择 |
 
 任务被选中不代表一定抓取。若下降/闭爪过程中传送带换向，原预测失效，应取消；已经夹住并抬起的水果继续搬运。
@@ -198,7 +201,7 @@ TCP 是夹爪工具的工作参考点，本项目位于夹爪两指之间。腕�
 |---|---|---|
 | Fork | GitHub 上复制并保留来源关系 | 你的仓库基于朋友的项目 |
 | clone | 下载仓库与历史到本机 | 在电脑上修改和运行 |
-| branch | 独立开发路线 | 当前使用 `feature/fr5-mujoco` |
+| branch | 独立开发路线 | 本轮使用 `feature/fr5-adaptive-sorting` |
 | add | 选择哪些改动进入下一次存档 | 只选择本次功能文件 |
 | commit | 在本机保存一个版本 | 便于回看、比较和恢复 |
 | push | 将已有提交上传 GitHub | 备份并让朋友看到 |
@@ -221,10 +224,10 @@ git remote -v
 git add sorting/fr5_sorting.py
 git diff --cached
 git commit -m "说明本次修改"
-git push -u origin feature/fr5-mujoco
+git push -u origin feature/fr5-adaptive-sorting
 ```
 
-不要直接使用 `git add .` 收入不明修改，也不要随意执行 `git reset --hard`。PR 在**你的仓库内部**从开发分支合并到 `main`，不必提交给朋友原仓库。
+不要直接使用 `git add .` 收入不明修改，也不要随意执行 `git reset --hard`。本轮 PR 在你的 Fork 内，目标为上一阶段的 `feature/fr5-moveit`。两个分支的差异就是这轮工作。按依赖先后检查各个 PR，需要时再合并。
 
 ## 9. 两个人怎样继续合作
 
@@ -265,7 +268,7 @@ git push -u origin feature/fr5-mujoco
 | 模型尚未准备 | 执行 `python scripts/prepare_fr5.py`，检查网络 |
 | GLX / Wayland 窗口错误 | 加 `--software-rendering`；服务器先跑 `--headless` |
 | 中文变方框 | 安装中文字体；Linux 代码优先寻找文泉驿/Noto CJK |
-| 程序完成却看不到 GitHub 新文件 | 检查网页分支是否为 `feature/fr5-mujoco`，以及是否已 push |
+| 程序完成却看不到 GitHub 新文件 | 检查网页分支是否为 `feature/fr5-adaptive-sorting`，以及是否已 push |
 | 测试中 FR5 项跳过 | 检查 MuJoCo 是否安装、模型是否已准备；跳过不等于通过 |
 | 分拣没有完成 | 查看报告的 stage、events、IK 失败、取消原因与 lost 物体，不能仅延长时长掩盖问题 |
 
@@ -539,8 +542,170 @@ FR5_MOVEIT_TEST=1 FR5_DEVICE=0 .venv/bin/python -m unittest discover -s tests -p
 
 延伸阅读可看 [MoveIt 规划流程](https://moveit.picknik.ai/main/doc/examples/motion_planning_pipeline/motion_planning_pipeline_tutorial.html)与[规划场景和碰撞检查](https://moveit.picknik.ai/main/doc/examples/planning_scene/planning_scene_tutorial.html)。
 
-## 16. 后续扩展路线
+## 16. 抓取和分拣怎样评分
 
-完成相机检测后，可继续试验不同光照和果形，建立跨环境测试集，再验证动态障碍物重规划并为 ROS 2 定义专用消息。
+在 [fr5_sorting.py](../sorting/fr5_sorting.py) 找到 `_attach` 和 `_check_bins`，再读 [fr5_metrics.py](../sorting/fr5_metrics.py)。把一次动作分成三次判断。
 
-官方参考：[MuJoCo Python](https://mujoco.readthedocs.io/en/stable/python.html)、[MuJoCo MJCF](https://mujoco.readthedocs.io/en/stable/XMLreference.html)、[法奥 ROS2 模型库](https://github.com/FAIR-INNOVATION/frcobot_ros2)。
+1. **看到了什么**。相机帧与评估用的物体位置按同一仿真时刻保存。按三维距离从小到大进行一对一匹配，超过 25 mm 不匹配。匹配不要求类别相同。真值快照只用于打分。查看 `metrics.perception.confusion` 可以发现苹果被识别成橙子的次数。
+2. **夹到了什么**。先看工具中心点 12 mm 内最近的带上物体是否满足夹爪位置要求。接触模式下，还要确认两指法向力，再检查是否稳定抬升了至少 60 mm。预测类别决定目标箱。打开 `picks` 比较 `label`、`actual`、`item`、`lift_verified` 和 `max_relative_slip_mm`。
+3. **实际落到哪里**。水果松开后自由下落，至少经过 0.6 秒，还要检查箱内位置和速度。查看 `items[].actual_bin` 和 `metrics.sorting`。正确入箱、错分、抓到杂物、丢失分别统计。落箱超时记为丢失。一次夹持滑落还会增加 `grip_losses`，这些指标存在重叠。
+
+`finished` 表示所有水果都有最终结果，机械臂已经空手回到待机位。`complete` 还要求每个水果都入对箱、杂物留在传送带上。下列测试故意对调两个水果的识别标签。预期两次抬升都成功、两个都错分，`finished` 为真，`complete` 为假。
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p test_fr5_adaptive.py -k mislabelling -v
+```
+
+注意两个指标的分母。运行报告中的召回率用类别正确且在距离门限内的匹配数除以带上物体出现总次数，包括被手臂遮挡的物体。定位 RMSE 是匹配成功的物体中心三维误差的均方根，单位为毫米。第 19 节的 mAP 单独评价二维检测框，两者不能直接比较。
+
+## 17. 动态挡板与重新规划
+
+在已完成第 15 节准备的仓库根目录执行。
+
+```bash
+source /opt/ros/lyrical/setup.bash
+ros2 launch ros2/moveit.launch.py device:=0 dynamic:=true report:=.runtime/fr5/gate-demo.json
+```
+
+- 第一次带载搬运开始约 0.12 仿真秒后，脚本在旧轨迹前方升起一块可碰撞的挡板。它用 0.32 秒上升 18 cm，放置阶段收回。
+- [MoveIt 客户端](../sorting/fr5_moveit.py) 把挡板扫过的空间和每侧 12 mm 余量加入规划场景，检查旧轨迹的剩余点。发现冲突时暂停推进仿真时间，从当前实测关节位置经抬高的途经点绕行，两段都带着水果规划。若规划或状态检查失败，程序会停止并记录原因。
+- 在报告内搜索 `moveit.gate.predicted_contacts` 和 `superseded`，分别查看预计碰撞的物体和被替换的轨迹。再看 `replans`、`gate_contacts` 和 `collisions`，区分预判、MuJoCo 实际接触与执行阶段被拒绝的状态。
+
+`blocked:=true` 仍可单独测试目标箱被堵住的拒绝逻辑。两种障碍测试不能同时开。这个实验使用已知运动的脚本挡板和离散碰撞检查，未实现从任意点云识别移动障碍物，也没有验证实机响应时间。
+
+## 18. 连续分拣和节拍
+
+```bash
+source /opt/ros/lyrical/setup.bash
+ros2 launch ros2/moveit.launch.py device:=0 continuous:=true report:=.runtime/fr5/continuous-demo.json
+```
+
+连续模式缩短局部动作等待时间，抬升、下放和撤离采用五次多项式插值，并为 MoveIt 调整仿真的关节速度及加速度限制。上一件放下后，如果有足够新且连续命中的候选，空手直接移动到下一目标附近的上方。到达后重新观察、重新选择、重新判断换向时间窗口。没有合适目标时仍回待机位。
+
+用 `events` 追踪 `retreat → handoff → idle → approach → descend`，用 `stage_seconds` 查看各环节累计时间。相同种子 7、带速 0.025 m/s、4 个水果和 1 个杂物，默认模式用了 32.502 秒，连续模式用了 24.982 秒，完成了两次直接衔接。节拍指仿真时间，包含最后回位。实际等待时长还受渲染、推理和规划耗时影响。
+
+## 19. YOLO 泛化训练与跟踪
+
+已在这台电脑训练好 `models/fr5-varied.pt`，可直接进入第 20 节。新电脑先完成第 13 节基础训练，保留 `datasets/fr5` 和 `models/fr5-yolo11n.pt`。下面的命令使用独立的 Python 3.11 环境。已有数据目录或目标权重时，生成和训练脚本会拒绝覆盖。
+
+```bash
+cd ~/project_6/conveyor-vision-sorter
+export YOLO_CONFIG_DIR="$PWD/.runtime/yolo"
+MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 .venv-fr5/bin/python scripts/gen_fr5_yolo_dataset.py \
+  --randomized --output datasets/fr5-varied
+.venv-fr5/bin/python scripts/train_fr5_yolo.py --device 0 --epochs 18 \
+  --base models/fr5-yolo11n.pt --data datasets/fr5-varied/dataset.yaml \
+  --output models/fr5-varied.pt
+.venv-fr5/bin/python scripts/eval_fr5_variants.py --device 0
+cat .runtime/fr5/comparison.json
+```
+
+[画面变化代码](../sorting/fr5_randomize.py) 改变相机位置、视场角、物体颜色和光照，为 RGB 帧增加阴影、亮度变化及噪声。渲染的几何体编号用于自动生成标签。训练、验证和测试按场景种子隔离。
+
+| 用途 | 种子 | 图像数 | 苹果框 | 橙子框 | 杂物框 |
+|---|---|---:|---:|---:|---:|
+| 训练 | 400–419 | 888 | 803 | 621 | 922 |
+| 验证 | 500–504 | 231 | 225 | 147 | 238 |
+| 测试 | 600–605 | 271 | 181 | 206 | 240 |
+
+用验证集选择权重，再交叉测试两份权重。对照[原始评估数字](fr5_yolo_varied.json)，表中各项均为百分数。
+
+| 测试画面 | 权重 | 精确率 | 召回率 | mAP50 | mAP50–95 |
+|---|---|---:|---:|---:|---:|
+| 原始 | 基础 | 97.55 | 98.63 | 98.84 | 96.89 |
+| 原始 | 增强 | 97.39 | 98.47 | 98.66 | 96.95 |
+| 随机变化 | 基础 | 98.75 | 97.24 | 98.92 | 91.39 |
+| 随机变化 | 增强 | 98.44 | 97.64 | 98.99 | 94.27 |
+
+增强模型在变化测试集上的 mAP50–95 提高约 2.88 个百分点，精确率略降。原始测试集也有部分指标略降。两组数据都来自 MuJoCo，真实水果、反光和新背景尚未测试。
+
+跟踪节点加 `kalman:=true` 后，用[卡尔曼滤波器](../sorting/fr5_filter.py)平滑 X、Y 位置和速度。漏检、换向或目标离场时清理旧估计，重新累积连续命中次数。拦截仍会利用已知带速。用 `variation:=701` 单独切换画面扰动，用 `weights:=models/fr5-varied.pt` 单独切换权重。这样可以保持相同场景，逐项观察效果。
+
+## 20. 启动分拣工作台
+
+在这台电脑打开 VS Code 终端，执行以下三行。最后的 `--start` 会自动开始分拣。
+
+```bash
+cd ~/project_6/conveyor-vision-sorter
+source /opt/ros/lyrical/setup.bash
+.venv/bin/python -m sorting.fr5_panel --device 0 --start
+```
+
+![工作台实际运行画面](fr5_panel.png)
+
+首次在新电脑上使用，请按第 13 至 15 节准备环境，另执行 `.venv/bin/python -m pip install -r requirements-fr5-panel.txt`。本机用 PySide6 Essentials 6.11.3 测试。使用 CPU 时把 `--device 0` 改为 `--device cpu`。中文显示为方框时，检查系统是否有 Noto Sans CJK SC 字体。
+
+| 想做什么 | 操作和观察 |
+|---|---|
+| 同时看 RViz2 | 去掉 `--start`，先勾选 RViz2，再点「启动仿真」。启动前还可开关动态挡板和增强模型。缺少增强权重时默认使用基础权重 |
+| 看分拣过程 | 左边是 MuJoCo 总览，右边下拉切换 YOLO 检测和深度图。底部显示近 10 仿真秒的六关节角度与工具中心速度 |
+| 看换向怎样影响抓取 | 在下降时点「传送带换向」。旧预测失效后机械臂会撤离，重新寻找机会 |
+| 暂停并恢复 | 点击「暂停」和「继续」。暂停时仿真时间冻结，界面仍会收到状态 |
+| 测试急停 | 点「仿真急停」，普通继续无法解除。点「重置」重建场景并开始新一轮 |
+| 保存本轮 | 在重置或关窗前点「导出记录」。`reports/fr5-时间戳/` 下有完整状态 `report.json`、采样运动曲线 `motion.csv` 和截图 `panel.png` |
+| 退出 | 关闭工作台，关联节点会退出。最后一轮自动报告在 `.runtime/fr5/panel-61.json`，启动日志在 `.runtime/panel-61.log` |
+
+工作台使用本机 ROS 域 61，可用 `--domain 65` 换到未占用的域，相应的报告与日志文件名也会改变。只在一个域中运行一套仿真。界面通过 `/fr5/command` 发送命令，仿真线程在物理步之间处理，`/fr5/status` 返回统计和运动反馈。同步推理或规划请求正在等待时，按钮响应可能延迟。仿真急停仅冻结软件场景。
+
+## 21. RGB-D 深度定位和点云
+
+RGB 提供颜色，D 提供深度。相机节点同时发布彩色图像和单位为米的深度图。跟踪节点按仿真纳秒时间戳严格配对，缺帧时不借用别的时刻。下面可不打开工作台，单独运行所有增强选项。先完成第 19 节训练。
+
+```bash
+source /opt/ros/lyrical/setup.bash
+ros2 launch ros2/moveit.launch.py device:=0 continuous:=true dynamic:=true \
+  depth:=true kalman:=true variation:=701 weights:=models/fr5-varied.pt \
+  report:=.runtime/fr5/rgbd-demo.json
+```
+
+1. 在 RViz2 的 Displays 面板勾选 **FR5 RGB-D points**，固定坐标系为 `base_link`。相机在有订阅者时按每 3 个像素采样一次，发布 `/fr5/points`，消息类型为 `sensor_msgs/PointCloud2`。点云用于观察，MoveIt 使用第 17 节同步的障碍几何体。
+2. [定位代码](../sorting/fr5_depth.py) 利用相机标定和 `/fr5/depth` 的 `32FC1` 深度，把检测框中心 13×13 像素投影到三维。水果按已知 24 mm 半径拟合球心，方形杂物按已知尺寸估算中心。深度无效或拟合不可靠时丢弃对应检测。相机内外参来自仿真，尚未做真实相机手眼标定。
+3. 用下列命令做高度实验。测试把水果抬高 18 mm，检查三维坐标各轴误差是否在 1 mm 内，再把深度全部设为无效值，确认不会返回假坐标。
+
+```bash
+FR5_RGB_TEST=1 MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 \
+  .venv/bin/python -m unittest discover -s tests -p test_fr5_adaptive.py -k Depth -v
+```
+
+## 22. 复现六组验收
+
+两个人可以先交换 [JSON 验收结果](fr5_adaptive_results.json)，逐行核对使用的参数和分拣结果。复现实验请在装好两个模型的电脑上运行。程序使用本机域 62，在无窗口模式下依次启动六次，默认输出到 `.runtime/fr5/adaptive.json`。
+
+```bash
+cd ~/project_6/conveyor-vision-sorter
+source /opt/ros/lyrical/setup.bash
+.venv/bin/python scripts/validate_fr5_adaptive.py --device 0
+```
+
+| 场景 | 正确入箱 | 仿真秒 | 直接衔接 | 挡板重规划 | 定位 RMSE / mm |
+|---|---:|---:|---:|---:|---:|
+| 原有 MoveIt 流程 | 4/4 | 32.502 | 0 | 0 | 1.063 |
+| 仅开启连续模式 | 4/4 | 24.982 | 2 | 0 | 1.079 |
+| 连续模式、增强权重、卡尔曼、扰动 701 | 4/4 | 25.002 | 2 | 0 | 1.637 |
+| 上一行加 RGB-D 和动态挡板 | 4/4 | 24.962 | 2 | 1 | 1.526 |
+| 联合模式，场景 12、带速 0.035 m/s、扰动 702 | 4/4 | 26.582 | 2 | 1 | 1.169 |
+| 联合模式，静态两件、扰动 703 | 2/2 | 13.082 | 1 | 1 | 0.716 |
+
+前两行仅改变连续模式，仿真时间缩短 23.14%。其余各行用于验证不同组合能否完成任务。不能从同时修改多个选项的结果推断单个功能的因果效果。所有行都要求没有抓空、滑落、错分、夹走杂物、挡板接触或数值警告。六次运行总计 22 个分拣目标，包含相同布局的重复运行。规划、推理和渲染环境可能影响复测数字。
+
+复现完整测试时，先关闭手动启动的演示，保留测试用域 49、52 和 63。第一条测试命令包括工作台的离屏操作，YOLO 单环境测试则在第二个 Python 环境执行。
+
+```bash
+source /opt/ros/lyrical/setup.bash
+FR5_MOVEIT_TEST=1 FR5_ROS_TEST=1 FR5_PANEL_TEST=1 FR5_RGB_TEST=1 \
+  MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 FR5_DEVICE=0 \
+  .venv/bin/python -m unittest discover -s tests -v
+FR5_YOLO_TEST=1 FR5_DEVICE=0 MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 \
+  .venv-fr5/bin/python -m unittest discover -s tests -p test_fr5_yolo.py -v
+.venv/bin/python scripts/validate_fr5.py --output .runtime/fr5/validation-adaptive.json
+```
+
+### 两人复盘建议
+
+| 顺序 | 机械臂侧 | 视觉侧 | 一起核对 |
+|---|---|---|---|
+| 1 | 在工作台重置、暂停、导出 | 对照检测框和物体位置 | 在 CSV 找到第一次抬升，在 JSON 找到对应的 `picks` |
+| 2 | 复现挡板绕行，检查被替换的旧路径 | 观察遮挡造成的漏检，读混淆计数 | 区分识别错误、夹持失败、放错箱 |
+| 3 | 比较连续模式开关 | 比较两份模型、深度开关 | 固定其他条件，每次只改一项，记录变化 |
+
+延伸阅读可看 [MuJoCo Python](https://mujoco.readthedocs.io/en/stable/python.html)、[MuJoCo MJCF](https://mujoco.readthedocs.io/en/stable/XMLreference.html) 和 [法奥 ROS 2 模型库](https://github.com/FAIR-INNOVATION/frcobot_ros2)。
