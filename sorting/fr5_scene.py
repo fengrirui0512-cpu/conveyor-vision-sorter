@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import random
 import xml.etree.ElementTree as ET
 
-from .fr5_sim import ROOT
+from .fr5_description import CACHE
 
 
 BELT_X = (-0.70, -0.26)
@@ -17,6 +17,8 @@ BOX_FLOOR = 0.10
 BOX_TOP = 0.25
 COLORS = {"apple": "0.9 0.16 0.23 1", "orange": "1 0.55 0.08 1", "other": "0.18 0.28 0.9 1"}
 BELT_CAMERA = "belt_rgb"
+GUARD_SIZE = (.06, .055, .12)
+PARKED = (0., 0., -1.)
 
 
 @dataclass
@@ -27,12 +29,13 @@ class Item:
     state: str = "belt"
     released_at: float = 0.0
     destination: str | None = None
+    actual_bin: str | None = None
 
 
-def create_scene(seed=7, count=5, grasp_mode="assisted", friction=1.5, jaw_force=8.0):
+def create_scene(seed=7, count=5, grasp_mode="assisted", friction=1.5, jaw_force=8.0, *, dynamic=False):
     if not 2 <= count <= 6:
         raise ValueError("3D scene count must be 2..6")
-    source = ROOT / ".runtime" / "fr5" / "scene.xml"
+    source = CACHE / "scene.xml"
     if not source.is_file():
         raise FileNotFoundError("Run python scripts/prepare_fr5.py first")
     tree = ET.parse(source)
@@ -116,6 +119,11 @@ def create_scene(seed=7, count=5, grasp_mode="assisted", friction=1.5, jaw_force
         if equality is not None:
             ET.SubElement(equality, "weld", name="grasp_"+item.name, body1="gripper", body2=item.name,
                           active="false", relpose="0 0 0.12 1 0 0 0", solref="0.008 1", torquescale="0.05")
+    if dynamic:
+        guard = ET.SubElement(world, "body", name="gate", mocap="true",
+                              pos=" ".join(map(str, PARKED)))
+        ET.SubElement(guard, "geom", name="moving_gate", type="box",
+                      size=" ".join(str(s/2) for s in GUARD_SIZE), rgba="0.9 0.15 0.3 1")
     ET.indent(tree)
     # Keep per-run scenes in memory: tests and validation may run concurrently
     # with different seeds/counts, and must never overwrite each other's XML.

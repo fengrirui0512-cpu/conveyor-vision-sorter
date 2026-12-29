@@ -20,13 +20,16 @@ spec.loader.exec_module(base)
 
 
 def processes(context):
-    args = {k: LaunchConfiguration(k).perform(context) for k in ("domain", "rviz", "blocked")}
-    if any(args[k] not in ("true", "false") for k in ("rviz", "blocked")):
-        raise ValueError("rviz and blocked must be true or false")
+    args = {k: LaunchConfiguration(k).perform(context) for k in ("domain", "rviz", "blocked", "dynamic")}
+    if any(args[k] not in ("true", "false") for k in ("rviz", "blocked", "dynamic")):
+        raise ValueError("rviz, blocked and dynamic must be true or false")
+    if args["dynamic"] == args["blocked"] == "true":
+        raise ValueError("Select either dynamic or blocked")
     overlay = ROOT/".runtime/moveit/root"
     prefix = overlay/"opt/ros"/os.environ["ROS_DISTRO"]
     env = dict(ROS_DOMAIN_ID=args["domain"], ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST",
-               LIBGL_ALWAYS_SOFTWARE="1", FR5_MOVEIT="1", FR5_BLOCKED=args["blocked"])
+               LIBGL_ALWAYS_SOFTWARE="1", FR5_MOVEIT="1", FR5_BLOCKED=args["blocked"],
+               FR5_DYNAMIC=args["dynamic"])
     for key, paths in {
         "AMENT_PREFIX_PATH": [prefix],
         "LD_LIBRARY_PATH": [prefix/"lib", prefix/"lib/x86_64-linux-gnu", overlay/"usr/lib/x86_64-linux-gnu"],
@@ -34,7 +37,7 @@ def processes(context):
     }.items():
         env[key] = os.pathsep.join([str(p) for p in paths if p.exists()] + [os.getenv(key, "")])
     config = ROOT/".runtime"/("moveit-"+str(int(args["domain"]))+".yaml")
-    params = parameters()
+    params = parameters(continuous=LaunchConfiguration("continuous").perform(context) == "true")
     config.write_text(yaml.safe_dump({
         "/move_group": {"ros__parameters": params},
         "/robot_state_publisher": {"ros__parameters": dict(
@@ -71,6 +74,6 @@ def processes(context):
 
 
 def generate_launch_description():
-    defaults = dict(base.DEFAULTS, rviz="true", blocked="false", report=".runtime/fr5/moveit.json")
+    defaults = dict(base.DEFAULTS, rviz="true", blocked="false", dynamic="false", report=".runtime/fr5/moveit.json")
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in defaults.items()]
                              + [OpaqueFunction(function=processes)])

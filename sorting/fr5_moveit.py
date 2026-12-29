@@ -11,7 +11,7 @@ from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import ColorRGBA
 from visualization_msgs.msg import Marker, MarkerArray
 
-from .fr5_scene import RADIUS, COLORS
+from .fr5_scene import RADIUS, COLORS, GUARD_SIZE, PARKED
 
 
 NAMES = [f"j{i}" for i in range(1, 7)] + ["jaw_0", "jaw_1"]
@@ -61,10 +61,12 @@ class MoveIt:
         return future.result()
 
     def reset(self, sim, blocked):
-        self.key = None
+        remove_gate = getattr(self, "gate_at", None) is not None
+        self.key = self.via = None
+        self.gate_at = self.withdraw_at = None
         self.markers = []
         self.stats = dict(planner="ompl/RRTConnect", blocked=blocked, checks=0,
-                          plans=[], collisions=[])
+                          plans=[], collisions=[], dynamic=sim.dynamic, replans=0, gate_contacts=0)
         self.scratch = mujoco.MjData(sim.model)
         request = ApplyPlanningScene.Request()
         scene = request.scene
@@ -75,9 +77,11 @@ class MoveIt:
                 self.box(scene, geom.name, geom.pos, 2*geom.size, geom.rgba)
         if blocked:
             self.box(scene, "test_barrier", [-.46, .23, .50], [.55, .16, .15], [1, 0, 0, .8])
+        if remove_gate:
+            scene.world.collision_objects.append(CollisionObject(id="gate_sweep", operation=CollisionObject.REMOVE))
         if not self.call(ApplyPlanningScene, request).success:
             raise RuntimeError("MoveIt rejected workcell")
-        self.stats["objects"] = [o.id for o in scene.world.collision_objects]
+        self.stats["objects"] = [o.id for o in scene.world.collision_objects if o.operation == CollisionObject.ADD]
         self.path = Marker(ns="planned_tcp", type=Marker.LINE_STRIP, id=0,
                            color=ColorRGBA(r=.1, g=1., b=.8, a=1.), scale=Vector3(x=.008))
         self.path.header.frame_id = "base_link"
@@ -99,15 +103,83 @@ class MoveIt:
         marker.header.frame_id = "base_link"
         self.markers.append(marker)
 
-    def check(self, q, context, carrying):
+    def validity(self, q, carrying):
         response = self.call(GetStateValidity, GetStateValidity.Request(robot_state=state(q, carrying)))
         self.stats["checks"] += 1
+        return response
+
+    def check(self, q, context, carrying):
+        response = self.validity(q, carrying)
         if not response.valid:
             pairs = [[c.contact_body_1, c.contact_body_2] for c in response.contacts]
             self.stats["collisions"].append(dict(context=context, contacts=pairs))
             raise RuntimeError(f"MoveIt rejected {context}: {pairs}")
 
+    def move_gate(self, sim):
+        """Move a physical slide into a future transfer point, then retract it."""
+        if self.gate_at is None:
+            return
+        t = sim.data.time - self.gate_at
+        if self.withdraw_at is not None:
+            t = .32 - (sim.data.time - self.withdraw_at)
+        a = min(1., max(0., t/.32))
+        sim.data.mocap_pos[0] = self.gate_top - [0, 0, (1-a)*.18]
+        if self.withdraw_at is not None and a <= 0:
+            sim.data.mocap_pos[0] = PARKED
+            self.gate_at = None
+            self.set_guard(None)
+            sim.log("Gate clear")
+
+    def set_guard(self, top):
+        request = ApplyPlanningScene.Request()
+        request.scene.is_diff = request.scene.robot_state.is_diff = True
+        if top is None:
+            obj = CollisionObject(id="gate_sweep", operation=CollisionObject.REMOVE)
+            obj.header.frame_id = "base_link"
+            request.scene.world.collision_objects.append(obj)
+        else:
+            # Reserve the whole swept volume, including 12 mm clearance on each side.
+            self.box(request.scene, "gate_sweep", top-[0, 0, .09],
+                     np.array(GUARD_SIZE)+[.024, .024, .204], [1., .15, .3, .18])
+            self.markers.pop()
+        if not self.call(ApplyPlanningScene, request).success:
+            raise RuntimeError("MoveIt rejected gate update")
+
+    def replan(self, sim):
+        # The scripted slide is triggered after execution starts. The motion
+        # forecast is known, but never used in the original plan.
+        self.gate_at = sim.data.time
+        mid = min(self.path.points, key=lambda p: abs(p.y+.035))
+        self.gate_top = np.array([mid.x, mid.y, mid.z-.045])
+        self.set_guard(self.gate_top)
+        self.move_gate(sim)
+        self.check(sim.data.qpos, "gate appeared", True)
+        hits = []
+        for t, joints in zip(self.times, self.positions):
+            if t <= sim.data.time-self.started:
+                continue
+            result = self.validity([*joints, *sim.data.qpos[6:8]], True)
+            if not result.valid:
+                hits = [[c.contact_body_1, c.contact_body_2] for c in result.contacts]
+                if not hits:
+                    raise RuntimeError("Invalid remaining path without a reported contact")
+                break
+        self.stats["gate"] = dict(trigger=round(sim.data.time, 3),
+                                  position=self.gate_top.tolist(), predicted_contacts=hits)
+        if hits:
+            self.stats["plans"][-1]["superseded"] = True
+            sim.log("Gate forecast intersects remaining path; holding for replanning")
+            # Route above and towards the base to give the time-parameterized
+            # path clearance too. Both legs are planned with the fruit attached.
+            self.via = np.array([max(mid.x, -.43), mid.y, self.gate_top[2]+.16])
+            self.stats["gate"]["via"] = self.via.tolist()
+            self.plan(sim, sim.ik.solve(self.via, sim.arm_target, sim.data.qpos))
+            self.stats["replans"] += 1
+            sim.log("New collision-checked transfer accepted")
+
     def validate(self, sim):
+        if self.gate_at is not None and sim.stage == "lower" and self.withdraw_at is None:
+            self.withdraw_at = sim.data.time
         carrying = sim.stage in ("transfer", "lower")
         self.check(sim.data.qpos, sim.stage+" measured", carrying)
         self.check([*sim.arm_target, sim.jaw_target, sim.jaw_target], sim.stage, carrying)
@@ -122,10 +194,20 @@ class MoveIt:
                 marker.header.frame_id = "base_link"
                 marker.pose.orientation.w = 1.
                 markers.append(marker)
+            if sim.dynamic:
+                gate = Marker(ns="gate", id=0, type=Marker.CUBE,
+                              scale=Vector3(x=GUARD_SIZE[0], y=GUARD_SIZE[1], z=GUARD_SIZE[2]),
+                              color=ColorRGBA(r=1., g=.1, b=.3, a=1.))
+                gate.header.frame_id = "base_link"
+                gate.pose.position = point(sim.data.mocap_pos[0])
+                gate.pose.orientation.w = 1.
+                gate.action = Marker.ADD if self.gate_at is not None else Marker.DELETE
+                markers.append(gate)
             self.path.action = Marker.ADD if self.path.points else Marker.DELETE
             self.publisher.publish(MarkerArray(markers=markers+[self.path]))
 
     def plan(self, sim, goal):
+        self.started = sim.data.time
         q = sim.data.qpos[:8].copy()
         carrying = sim.stage == "transfer"
         self.check([*goal, *q[6:]], sim.stage+" goal", carrying)
@@ -168,7 +250,19 @@ class MoveIt:
         if self.key != key:
             goal = sim.ik.solve(np.asarray(destination), sim.arm_target, sim.data.qpos)
             self.plan(sim, goal)
+            self.started = sim.stage_at
             self.key = key
-        elapsed = sim.data.time - sim.stage_at
+            self.goal = goal
+        if (sim.dynamic and sim.stage == "transfer" and "gate" not in self.stats
+                and sim.data.time-self.started >= .12):
+            self.replan(sim)
+        elapsed = sim.data.time - self.started
         sim.arm_target = np.array([np.interp(elapsed, self.times, col) for col in self.positions.T])
-        return bool(elapsed >= self.times[-1] and np.linalg.norm(sim.tcp-destination) < .012)
+        if elapsed < self.times[-1]:
+            return False
+        if self.via is not None:
+            if np.linalg.norm(sim.tcp-self.via) < .012:
+                self.plan(sim, self.goal)
+                self.via = None
+            return False
+        return bool(np.linalg.norm(sim.tcp-destination) < .012)

@@ -4,6 +4,20 @@
 
 ## FR5 三维分拣与学习入口
 
+[打开联合仿真工作台](docs/LEARNING_GUIDE_ZH.md#20-启动分拣工作台) · [复现增强训练](docs/LEARNING_GUIDE_ZH.md#19-yolo-泛化训练与跟踪) · [六组联合验收](docs/fr5_adaptive_results.json)
+
+![FR5 上位机实测画面，左侧为 MuJoCo 仿真，右侧为 YOLO 检测，下方显示运动曲线与事件](docs/fr5_panel.png)
+
+已按手册第 13 至 15 节准备好模型、两个 Python 环境和 ROS 2 的 Linux 电脑可在仓库根目录执行以下命令。使用显卡可将 `cpu` 换成 `0`。
+
+```bash
+source /opt/ros/lyrical/setup.bash
+.venv/bin/python -m pip install -r requirements-fr5-panel.txt
+.venv/bin/python -m sorting.fr5_panel --device cpu --start
+```
+
+工作台默认开启接触抓取、连续分拣、卡尔曼跟踪、RGB-D 定位和动态挡板。检测模型、仿真网格和训练数据留在本地。首次克隆请先按手册生成基础模型，增强模型可选。
+
 - [中文学习手册：启动、原理、Git 与两周学习计划](docs/LEARNING_GUIDE_ZH.md)
 - [开发与操作记录：实际步骤、故障排查与验收](docs/FR5_WORKLOG.md)
 - [第一阶段：模型与六关节控制](docs/FR5_MUJOCO.md)

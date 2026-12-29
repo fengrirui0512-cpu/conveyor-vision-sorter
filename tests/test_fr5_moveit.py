@@ -28,13 +28,13 @@ class DescriptionTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("FR5_MOVEIT_TEST") == "1", "Requires MoveIt, ROS and trained YOLO")
 class PlanningTests(unittest.TestCase):
-    def launch(self, blocked):
+    def launch(self, blocked, *options):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/"result.json"
             process = subprocess.run(
                 ["ros2", "launch", "ros2/moveit.launch.py", "headless:=true", "rviz:=false",
                  "domain:=52", "device:="+os.getenv("FR5_DEVICE", "cpu"),
-                 "blocked:="+str(blocked).lower(), "report:="+str(path)], cwd=ROOT,
+                 "blocked:="+str(blocked).lower(), "report:="+str(path), *options], cwd=ROOT,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=240)
             self.assertTrue(path.exists(), process.stdout[-3000:])
             self.assertNotIn("Segmentation fault", process.stdout)
@@ -61,3 +61,28 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual(report["moveit"]["plans"], [])
         contacts = report["moveit"]["collisions"][0]["contacts"]
         self.assertTrue(any("test_barrier" in pair for pair in contacts))
+
+    def test_rising_gate_replaces_an_unsafe_path(self):
+        report = self.launch(False, "dynamic:=true")
+        motion = report["moveit"]
+        self.assertTrue(report["complete"], report.get("error"))
+        self.assertEqual(motion["replans"], 1)
+        self.assertTrue(motion["plans"][0]["superseded"])
+        self.assertTrue(any("gate_sweep" in pair for pair in motion["gate"]["predicted_contacts"]))
+        self.assertEqual(motion["gate_contacts"], 0)
+        self.assertEqual(motion["collisions"], [])
+        self.assertEqual(report["grip_losses"], 0)
+
+    @unittest.skipUnless((ROOT/"models/fr5-varied.pt").is_file(), "Train the varied-scene checkpoint")
+    def test_joint_rgbd_run(self):
+        report = self.launch(False, "dynamic:=true", "continuous:=true", "depth:=true",
+                             "kalman:=true", "variation:=701", "weights:=models/fr5-varied.pt")
+        self.assertTrue(report["complete"], report.get("error"))
+        self.assertTrue(report["camera_metrics"]["depth"])
+        self.assertTrue(report["camera_metrics"]["kalman"])
+        self.assertGreater(report["handoffs"], 0)
+        self.assertEqual(report["moveit"]["replans"], 1)
+        self.assertEqual(report["moveit"]["gate_contacts"], 0)
+        self.assertEqual(report["metrics"]["sorting"]["correct"], 4)
+        self.assertEqual(report["metrics"]["sorting"]["wrong_bin"], 0)
+        self.assertLess(report["metrics"]["perception"]["rmse_mm"], 3)

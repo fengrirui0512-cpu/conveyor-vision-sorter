@@ -9,6 +9,7 @@ from pathlib import Path
 from PIL import Image
 
 from sorting.fr5_scene import BELT_CAMERA
+from sorting.fr5_randomize import vary_camera, vary_frame
 from sorting.fr5_sorting import SortingSimulation
 from sorting.fr5_vision import HEIGHT, WIDTH, mujoco, np
 
@@ -29,9 +30,13 @@ def annotations(seg, targets):
                (x1-x0)/width, (y1-y0)/height)
 
 
-def sample(root, split, seed, counts, seen):
+def sample(root, split, seed, counts, seen, randomized=False):
     sim = SortingSimulation(seed, count=2 + seed % 5, speed=.02 + .005*(seed % 4),
                             grasp_mode="contact")
+    if randomized:
+        vary_camera(sim.model, seed)
+        mujoco.mj_forward(sim.model, sim.data)
+        rng = np.random.default_rng(seed+10000)
     targets = [(sim.model.geom(i.name+"_geom").id, i) for i in sim.items]
     with mujoco.Renderer(sim.model, height=HEIGHT, width=WIDTH) as renderer:
         for frame in range(48):
@@ -39,6 +44,8 @@ def sample(root, split, seed, counts, seen):
                 sim.step()
             renderer.update_scene(sim.data, camera=BELT_CAMERA)
             rgb = renderer.render()
+            if randomized:
+                rgb = vary_frame(rgb, rng)
             digest = sha256(rgb.tobytes()).digest()
             if digest in seen:
                 if sim.complete:
@@ -63,21 +70,25 @@ def sample(root, split, seed, counts, seen):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("datasets/fr5"))
-    root = parser.parse_args().output.resolve()
+    parser.add_argument("--randomized", action="store_true")
+    args = parser.parse_args()
+    root = args.output.resolve()
+    splits = ({"train": range(400, 420), "val": range(500, 505), "test": range(600, 606)}
+              if args.randomized else SPLITS)
     root.mkdir(parents=True, exist_ok=False)
     summary = {}
     seen = set()
-    for split, seeds in SPLITS.items():
+    for split, seeds in splits.items():
         for folder in ("images", "labels"):
             (root/folder/split).mkdir(parents=True)
         counts = Counter()
         for seed in seeds:
-            sample(root, split, seed, counts, seen)
+            sample(root, split, seed, counts, seen, args.randomized)
             print(split, seed, dict(counts), flush=True)
         if any(not counts[label] for label in LABELS):
             raise RuntimeError(f"Missing class in {split}")
         summary[split] = dict(counts, seeds=list(seeds))
-    config = {"path": str(root), "names": LABELS, **{s: f"images/{s}" for s in SPLITS}}
+    config = {"path": str(root), "names": LABELS, **{s: f"images/{s}" for s in splits}}
     (root/"dataset.yaml").write_text(json.dumps(config, indent=2))
     (root/"summary.json").write_text(json.dumps(summary, indent=2))
 

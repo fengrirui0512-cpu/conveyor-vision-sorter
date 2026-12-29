@@ -48,12 +48,12 @@ def descriptions():
     return ET.tostring(robot, encoding="unicode"), ET.tostring(srdf, encoding="unicode")
 
 
-def parameters():
+def parameters(continuous=False):
     urdf, srdf = descriptions()
     limits = {}
     for i in range(1, 7):
-        limits[f"j{i}"] = dict(has_velocity_limits=True, max_velocity=.85,
-                                has_acceleration_limits=True, max_acceleration=1.5)
+        limits[f"j{i}"] = dict(has_velocity_limits=True, max_velocity=.97 if continuous else .85,
+                                has_acceleration_limits=True, max_acceleration=2.4 if continuous else 1.5)
     return dict(robot_description=urdf, robot_description_semantic=srdf,
                 robot_description_planning=dict(joint_limits=limits),
                 robot_description_kinematics=dict(arm=dict(
