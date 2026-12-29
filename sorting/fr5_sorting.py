@@ -499,6 +499,7 @@ class SortingSimulation:
             raise RuntimeError("Nonfinite state or MuJoCo numerical warning")
 
     def report(self):
+        camera_metrics = self.camera.report() if self.camera else None
         times = self.stage_seconds.copy()
         times[self.stage] = times.get(self.stage, 0.)+self.data.time-self.stage_at
         return {"continuous": self.continuous, "handoffs": self.handoffs,
@@ -507,7 +508,7 @@ class SortingSimulation:
                 "seed": self.seed, "count": len(self.items), "speed_m_s": self.speed,
                 "static": self.static, "grasp_mode": self.grasp_mode,
                 "moveit": self.motion.stats if self.motion else None,
-                "vision": self.vision, "camera_metrics": self.camera.report() if self.camera else None,
+                "vision": self.vision, "camera_metrics": camera_metrics,
                 "pad_friction": self.friction if self.contact_grip else None,
                 "jaw_force_limit_n": self.jaw_force if self.contact_grip else None,
                 "grip_losses": self.grip_losses, "equality_constraints": self.model.neq,
@@ -525,7 +526,7 @@ class SortingSimulation:
                 "worst_robot_contact": self.worst_robot_contact,
                 "warnings": sum(w.number for w in self.data.warning), "estopped": self.estopped,
                 "scope": {"observations": ("Aligned MuJoCo RGB-D, YOLO and fitted 3D centers, delayed 40ms"
-                                           if self.vision == "ros2-yolo" and self.camera.report()["depth"] else
+                                           if camera_metrics and camera_metrics.get("depth") else
                                            "MuJoCo RGB, YOLO and calibrated belt plane, delayed 40ms"
                                            if self.vision in ("yolo", "ros2-yolo") else
                                            "MuJoCo RGB, color components and calibrated belt plane, delayed 40ms"

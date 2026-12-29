@@ -161,6 +161,8 @@ class MoveIt:
             result = self.validity([*joints, *sim.data.qpos[6:8]], True)
             if not result.valid:
                 hits = [[c.contact_body_1, c.contact_body_2] for c in result.contacts]
+                if not hits:
+                    raise RuntimeError("Invalid remaining path without a reported contact")
                 break
         self.stats["gate"] = dict(trigger=round(sim.data.time, 3),
                                   position=self.gate_top.tolist(), predicted_contacts=hits)
