@@ -20,6 +20,7 @@ from .fr5_sim import HOME, mujoco, np, screenshot
 from .fr5_scene import BELT_TOP, BELT_X, BELT_Y, BOXES, BOX_HALF, BOX_FLOOR, BOX_TOP, RADIUS, create_scene
 from .fr5_ik import CartesianIK, IKError
 from .fr5_contact import ContactGrip
+from .fr5_metrics import Scorecard
 from .belt import BeltController, Mode
 from .tracking import Detection, InterceptPlanner, PickPlan, Tracker
 
@@ -97,6 +98,7 @@ class SortingSimulation:
         self.cancellations = self.missed = self.replans = self.ik_failures = 0
         self.events = []
         self.picks = []
+        self.score = Scorecard()
         self.peak_tracking_error = 0.0
         self.max_robot_penetration = 0.0
         self.worst_robot_contact = None
@@ -120,7 +122,13 @@ class SortingSimulation:
 
     @property
     def complete(self):
-        return bool(all(item.state == "sorted" for item in self.items if item.label != "other")
+        return self.finished and all(i.state == ("belt" if i.label == "other" else "sorted")
+                                     for i in self.items)
+
+    @property
+    def finished(self):
+        return bool(all(item.state in ("sorted", "mis_sorted", "lost")
+                        for item in self.items if item.label != "other")
                 and self.held is None and self.stage == "idle"
                 and np.linalg.norm(self.tcp-self.home_tcp) < 0.015)
 
@@ -182,12 +190,14 @@ class SortingSimulation:
                         x, y, z = self.position(item)*1000
                         detections.append(Detection(item.label, x+self.random.gauss(0, 0.25),
                                                     y+self.random.gauss(0, 0.15), now, 0.98, z))
-            self.frames.append((now, self.belt.epoch, detections))
+            snapshot = [(i.label, tuple(self.position(i)*1000)) for i in self.items if i.state == "belt"]
+            self.frames.append((now, self.belt.epoch, detections, snapshot))
             self.camera_at += 0.04
         while self.frames and self.frames[0][0] <= now-0.04+1e-9:
-            stamp, epoch, detections = self.frames.popleft()
+            stamp, epoch, detections, snapshot = self.frames.popleft()
             if epoch == self.belt.epoch:
-                self.tracker.update(detections, stamp, epoch)
+                projected = self.tracker.update(detections, stamp, epoch)
+                self.score.observe(snapshot, detections if projected is None else projected)
 
     def _horizon(self):
         if self.static:
@@ -244,11 +254,11 @@ class SortingSimulation:
 
     def _attach(self):
         candidates = [(float(np.linalg.norm(self.position(item)-self.tcp)), item.name, item)
-                      for item in self.items if item.state == "belt" and item.label == self.label]
+                      for item in self.items if item.state == "belt"]
         distance, _, item = min(candidates, default=(math.inf, "", None))
         if distance > 0.012 or np.min(self.data.qpos[6:8]) < 0.02:
             return False
-        record = {"label": self.label, "time": round(self.data.time, 3),
+        record = {"label": self.label, "actual": item.label, "item": item.name, "time": round(self.data.time, 3),
                   "error_mm": round(distance*1000, 3), "belt_direction": self.belt.direction}
         if self.contact_grip is not None:
             if not self.contact_grip.begin(self.data, item, self.tcp, self.position(item), record):
@@ -295,14 +305,17 @@ class SortingSimulation:
             if item.state != "falling":
                 continue
             x, y, z = self.position(item)
-            bx, by = BOXES[item.destination]
             _, v = self.addresses[item.name]
             elapsed = self.data.time-item.released_at
-            if (elapsed > 0.6 and abs(x-bx) < BOX_HALF-RADIUS and abs(y-by) < BOX_HALF-RADIUS
-                    and BOX_FLOOR <= z < BOX_TOP-RADIUS and np.linalg.norm(self.data.qvel[v:v+3]) < 0.08):
-                item.state = "sorted"
-                self.counts[item.label] += 1
-                self.log(f"Confirmed in {item.destination} box: {item.name}")
+            actual_bin = next((name for name, (bx, by) in BOXES.items()
+                               if abs(x-bx) < BOX_HALF-RADIUS and abs(y-by) < BOX_HALF-RADIUS), None)
+            if (elapsed > 0.6 and actual_bin and BOX_FLOOR <= z < BOX_TOP-RADIUS
+                    and np.linalg.norm(self.data.qvel[v:v+3]) < 0.08):
+                item.actual_bin = actual_bin
+                item.state = "sorted" if actual_bin == item.label else "mis_sorted"
+                if item.state == "sorted":
+                    self.counts[item.label] += 1
+                self.log(f"{item.state}: {item.name} ({item.label}) in {actual_bin} box")
             elif elapsed > 4:
                 item.state = "lost"
                 self.log(f"Drop failed: {item.name}")
@@ -464,9 +477,11 @@ class SortingSimulation:
                 "jaw_force_limit_n": self.jaw_force if self.contact_grip else None,
                 "grip_losses": self.grip_losses, "equality_constraints": self.model.neq,
                 "simulation_seconds": round(self.data.time, 3),
+                "metrics": self.score.report(self), "finished": self.finished,
                 "complete": self.complete, "stage": self.stage, "sorted": self.counts.copy(),
                 "items": [{"name": i.name, "label": i.label, "state": i.state,
-                           "position_m": self.position(i).round(5).tolist(), "destination": i.destination} for i in self.items],
+                           "position_m": self.position(i).round(5).tolist(), "destination": i.destination,
+                           "actual_bin": i.actual_bin} for i in self.items],
                 "belt": self.belt.status(), "cancelled_picks": self.cancellations,
                 "approach_replans": self.replans, "missed_picks": self.missed,
                 "ik_failures": self.ik_failures, "picks": self.picks,
@@ -487,7 +502,7 @@ class SortingSimulation:
 def run(sim, seconds=120):
     for _ in range(math.ceil(seconds/sim.model.opt.timestep)):
         sim.step()
-        if sim.complete or sim.estopped:
+        if sim.finished or sim.estopped:
             break
     return sim.report()
 
@@ -576,7 +591,7 @@ def main(connect=None):
                                 sim.reset()
                                 if connect:
                                     connect(sim)
-                        if not sim.complete:
+                        if not sim.finished:
                             for _ in range(10):
                                 sim.step()
                         status = f"{sim.stage} | apple={sim.counts['apple']} orange={sim.counts['orange']} | belt={sim.belt.mode.value} | complete={sim.complete}"

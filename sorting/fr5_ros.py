@@ -14,7 +14,7 @@ from .fr5_scene import BELT_CAMERA, create_scene
 from .fr5_sim import mujoco, np
 from .fr5_vision import HEIGHT, LABELS, WIDTH, annotated_frame, belt_points, project_boxes
 from .fr5_sorting import FR5Planner
-from .tracking import PickPlan, Track, Tracker
+from .tracking import Detection, PickPlan, Track, Tracker
 
 # Debian ROS packages also use system dependencies such as python3-empy.
 sys.path.append("/usr/lib/python3/dist-packages")
@@ -136,7 +136,7 @@ def tracking(node, model):
         detections, _ = project_boxes(boxes, points, stamp)
         tracker.update(detections, stamp, epoch)
         return dict(tracks=[asdict(t) for t in tracker.tracks.values()],
-                    labels=[d.label for d in detections], epoch=tracker.epoch)
+                    observed=[asdict(d) for d in detections], epoch=tracker.epoch)
 
     respond(node, "observations", "tracks", update)
 
@@ -263,8 +263,10 @@ class RemoteTracker:
                                      active=list(self.tracks), reset=self.epoch == -1)
         self.epoch = reply["epoch"]
         self.tracks = tracks(reply["tracks"])
-        self.camera.labels.update(reply["labels"])
+        observed = [Detection(**d) for d in reply["observed"]]
+        self.camera.labels.update(d.label for d in observed)
         self.camera.accepted += 1
+        return observed
 
 
 class RemotePlanner(FR5Planner):

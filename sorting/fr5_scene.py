@@ -27,6 +27,7 @@ class Item:
     state: str = "belt"
     released_at: float = 0.0
     destination: str | None = None
+    actual_bin: str | None = None
 
 
 def create_scene(seed=7, count=5, grasp_mode="assisted", friction=1.5, jaw_force=8.0):
