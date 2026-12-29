@@ -36,6 +36,19 @@ Visualization Manager:
         Reliability Policy: Reliable
         History Policy: Keep Last
         Depth: 2
+    - Class: rviz_default_plugins/PointCloud2
+      Name: FR5 RGB-D points
+      Enabled: false
+      Topic:
+        Value: /fr5/points
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Depth: 2
+      Color Transformer: AxisColor
+      Axis: Z
+      Style: Points
+      Size (Pixels): 2
   Tools:
     - Class: rviz_default_plugins/Interact
     - Class: rviz_default_plugins/MoveCamera

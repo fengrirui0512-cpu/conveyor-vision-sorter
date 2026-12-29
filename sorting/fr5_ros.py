@@ -10,11 +10,12 @@ import sys
 import time
 
 from .fr5_ik import CartesianIK, IKError
+from .fr5_depth import DepthPairs, cloud_xyz
 from .fr5_filter import KalmanTracker
 from .fr5_randomize import vary_camera, vary_frame
 from .fr5_scene import BELT_CAMERA, create_scene
 from .fr5_sim import mujoco, np
-from .fr5_vision import HEIGHT, LABELS, WIDTH, annotated_frame, belt_points, project_boxes
+from .fr5_vision import HEIGHT, LABELS, WIDTH, annotated_frame, belt_points, camera_rays, project_boxes
 from .fr5_sorting import FR5Planner
 from .tracking import Detection, PickPlan, Track, Tracker
 
@@ -23,7 +24,7 @@ sys.path.append("/usr/lib/python3/dist-packages")
 import rclpy
 from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 from rosgraph_msgs.msg import Clock
-from sensor_msgs.msg import Image, JointState
+from sensor_msgs.msg import Image, JointState, PointCloud2, PointField
 from std_msgs.msg import String
 
 
@@ -47,15 +48,31 @@ def publish_reply(pub, msg):
     pub.publish(msg)
 
 
-def respond(node, request, reply, handler):
+def respond(node, request, reply, handler, depths=None):
     pub = node.create_publisher(String, reply, 4)
 
     def process(msg):
         item = json.loads(msg.data)
         seq = item.pop("seq")
-        publish_reply(pub, message(seq=seq, **handler(**item)))
+        def reply_with_depth(depth):
+            publish_reply(pub, message(seq=seq, **handler(depth=depth, **item)))
+
+        if depths is not None:
+            depths.request(round(item["stamp"]*1e9), reply_with_depth)
+        else:
+            publish_reply(pub, message(seq=seq, **handler(**item)))
 
     node.create_subscription(String, request, process, 4)
+
+
+def point_cloud(stamp, xyz):
+    fields = [PointField(name=name, offset=4*i, datatype=PointField.FLOAT32, count=1)
+              for i, name in enumerate("xyz")]
+    msg = PointCloud2(height=1, width=len(xyz), fields=fields, is_dense=True,
+                      point_step=12, row_step=12*len(xyz), data=xyz.tobytes())
+    msg.header.stamp = stamp
+    msg.header.frame_id = "base_link"
+    return msg
 
 
 def camera(node, model, stack):
@@ -63,6 +80,13 @@ def camera(node, model, stack):
     renderer = stack.enter_context(mujoco.Renderer(model, height=HEIGHT, width=WIDTH))
     pub = node.create_publisher(Image, "image_raw", 2)
     variation = int(os.getenv("FR5_VARIATION", "0"))
+
+    depth_enabled = os.getenv("FR5_DEPTH") == "true"
+    if depth_enabled:
+        depth_pub = node.create_publisher(Image, "depth", 4)
+        cloud_pub = node.create_publisher(PointCloud2, "points", 2)
+        mujoco.mj_forward(model, data)
+        calibration = camera_rays(model, data)
 
     def render(msg):
         state = json.loads(msg.data)
@@ -79,6 +103,16 @@ def camera(node, model, stack):
                       data=rgb.tobytes())
         image.header.frame_id = BELT_CAMERA
         image.header.stamp.sec, image.header.stamp.nanosec = divmod(state["seq"], 10**9)
+        if depth_enabled:
+            renderer.enable_depth_rendering()
+            try:
+                depth = renderer.render().astype("<f4", copy=False)
+            finally:
+                renderer.disable_depth_rendering()
+            publish_reply(depth_pub, Image(header=image.header, height=HEIGHT, width=WIDTH,
+                                           encoding="32FC1", step=4*WIDTH, data=depth.tobytes()))
+            if cloud_pub.get_subscription_count():
+                cloud_pub.publish(point_cloud(image.header.stamp, cloud_xyz(*calibration, depth)))
         publish_reply(pub, image)
 
     node.create_subscription(String, "scene", render, 2)
@@ -132,23 +166,37 @@ def yolo(node, stack):
 def tracking(node, model):
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
+    calibration = camera_rays(model, data)
     points = belt_points(model, data)
+    depths = None
+    if os.getenv("FR5_DEPTH") == "true":
+        depths = DepthPairs()
+
+        def receive_depth(image):
+            if (image.encoding, image.width, image.height, image.step, image.is_bigendian) != (
+                    "32FC1", WIDTH, HEIGHT, 4*WIDTH, 0):
+                raise ValueError("Expected aligned, packed little-endian 32FC1 depth")
+            stamp = image.header.stamp
+            depths.push(stamp.sec*10**9+stamp.nanosec,
+                        np.frombuffer(image.data, dtype="<f4").reshape(HEIGHT, WIDTH))
+
+        node.create_subscription(Image, "depth", receive_depth, 4)
     tracker_type = KalmanTracker if os.getenv("FR5_KALMAN") == "true" else Tracker
     tracker = tracker_type()
 
-    def update(boxes, stamp, epoch, active, reset):
+    def update(boxes, stamp, epoch, active, reset, depth=None):
         nonlocal tracker
         if reset:
             tracker = tracker_type()
         # The simulator retires a track after physical grip confirmation.
         for key in set(tracker.tracks).difference(active):
             tracker.tracks.pop(key)
-        detections, _ = project_boxes(boxes, points, stamp)
+        detections, _ = project_boxes(boxes, points, stamp, depth=depth, calibration=calibration)
         tracker.update(detections, stamp, epoch)
         return dict(tracks=[asdict(t) for t in tracker.tracks.values()],
                     observed=[asdict(d) for d in detections], epoch=tracker.epoch)
 
-    respond(node, "observations", "tracks", update)
+    respond(node, "observations", "tracks", update, depths)
 
 
 def planning(node):
@@ -256,6 +304,7 @@ class Sensors:
 
     def report(self):
         return dict(frames=self.frames, processed=self.accepted, detections=dict(self.labels),
+                    depth=os.getenv("FR5_DEPTH") == "true",
                     weights=os.getenv("FR5_WEIGHTS", "models/fr5-yolo11n.pt"),
                     kalman=os.getenv("FR5_KALMAN") == "true", variation=int(os.getenv("FR5_VARIATION", "0")),
                     ros_replies=dict(self.bus.calls), device=os.environ["FR5_DEVICE"])

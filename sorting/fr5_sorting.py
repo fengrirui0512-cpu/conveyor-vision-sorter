@@ -524,7 +524,9 @@ class SortingSimulation:
                 "max_robot_penetration_mm": round(self.max_robot_penetration*1000, 3),
                 "worst_robot_contact": self.worst_robot_contact,
                 "warnings": sum(w.number for w in self.data.warning), "estopped": self.estopped,
-                "scope": {"observations": ("MuJoCo RGB, YOLO and calibrated belt plane, delayed 40ms"
+                "scope": {"observations": ("Aligned MuJoCo RGB-D, YOLO and fitted 3D centers, delayed 40ms"
+                                           if self.vision == "ros2-yolo" and self.camera.report()["depth"] else
+                                           "MuJoCo RGB, YOLO and calibrated belt plane, delayed 40ms"
                                            if self.vision in ("yolo", "ros2-yolo") else
                                            "MuJoCo RGB, color components and calibrated belt plane, delayed 40ms"
                                            if self.camera else "synthetic, delayed 40ms, noisy, not YOLO inference"),

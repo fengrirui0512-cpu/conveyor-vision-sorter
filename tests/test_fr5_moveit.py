@@ -72,3 +72,17 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual(motion["gate_contacts"], 0)
         self.assertEqual(motion["collisions"], [])
         self.assertEqual(report["grip_losses"], 0)
+
+    @unittest.skipUnless((ROOT/"models/fr5-varied.pt").is_file(), "Train the varied-scene checkpoint")
+    def test_joint_rgbd_run(self):
+        report = self.launch(False, "dynamic:=true", "continuous:=true", "depth:=true",
+                             "kalman:=true", "variation:=701", "weights:=models/fr5-varied.pt")
+        self.assertTrue(report["complete"], report.get("error"))
+        self.assertTrue(report["camera_metrics"]["depth"])
+        self.assertTrue(report["camera_metrics"]["kalman"])
+        self.assertGreater(report["handoffs"], 0)
+        self.assertEqual(report["moveit"]["replans"], 1)
+        self.assertEqual(report["moveit"]["gate_contacts"], 0)
+        self.assertEqual(report["metrics"]["sorting"]["correct"], 4)
+        self.assertEqual(report["metrics"]["sorting"]["wrong_bin"], 0)
+        self.assertLess(report["metrics"]["perception"]["rmse_mm"], 3)

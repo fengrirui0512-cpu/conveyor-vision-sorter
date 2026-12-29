@@ -4,6 +4,7 @@ from collections import Counter
 import math
 from time import perf_counter
 
+from .fr5_depth import object_center
 from .fr5_scene import BELT_CAMERA, BELT_TOP, BELT_X, BELT_Y, RADIUS
 from .fr5_sim import mujoco, np
 from .tracking import Detection
@@ -30,7 +31,7 @@ def components(mask):
         yield np.array(group).T
 
 
-def belt_points(model, data):
+def camera_rays(model, data):
     camera = model.camera(BELT_CAMERA)
     rotation = data.cam_xmat[camera.id].reshape(3, 3)
     origin = data.cam_xpos[camera.id].copy()
@@ -38,6 +39,11 @@ def belt_points(model, data):
     row, col = np.indices((HEIGHT, WIDTH))
     rays = np.stack(((col + 0.5 - WIDTH/2)/f, (HEIGHT/2 - row - 0.5)/f,
                      -np.ones_like(row)), axis=-1) @ rotation.T
+    return origin, rays
+
+
+def belt_points(model, data):
+    origin, rays = camera_rays(model, data)
     return origin + rays * ((CENTER_Z - origin[2]) / rays[..., 2])[..., None]
 
 
@@ -167,7 +173,7 @@ def predict_boxes(detector, rgb, device):
     return result.boxes.data.tolist()
 
 
-def project_boxes(rows, points, stamp):
+def project_boxes(rows, points, stamp, *, depth=None, calibration=None):
     boxes = []
     detections = []
     for x0, y0, x1, y1, confidence, cls in rows:
@@ -177,10 +183,16 @@ def project_boxes(rows, points, stamp):
         col, row = int((x0+x1)/2), int((y0+y1)/2)
         if not (0 <= col < WIDTH and 0 <= row < HEIGHT):
             continue
-        x, y, z = points[row, col]
+        label = LABELS[int(cls)]
+        if depth is None:
+            x, y, z = points[row, col]
+        else:
+            xyz = object_center(*calibration, depth, row, col, label)
+            if xyz is None:
+                continue
+            x, y, z = xyz
         if not (BELT_X[0]-.015 <= x <= BELT_X[1]+.015 and BELT_Y[0] <= y <= BELT_Y[1]):
             continue
-        label = LABELS[int(cls)]
         detections.append(Detection(label, 1000*x, 1000*y, stamp, confidence, 1000*z))
         boxes.append((label, int(x0), int(y0), int(x1), int(y1)))
     return detections, boxes

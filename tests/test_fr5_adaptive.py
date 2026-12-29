@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 import importlib.util
+import os
 from pathlib import Path
 import unittest
 
@@ -75,3 +76,49 @@ class FilterTests(unittest.TestCase):
         self.assertFalse(tracker.filters)
         tracker.update([], 4.50, 2)
         self.assertFalse(tracker.tracks)
+
+
+@unittest.skipUnless(importlib.util.find_spec("numpy"), "Needs numpy")
+class DepthTests(unittest.TestCase):
+    def test_exact_pairing_both_arrival_orders_and_reset(self):
+        from sorting.fr5_depth import DepthPairs
+
+        queue, seen = DepthPairs(), []
+        queue.push(10, "old")
+        queue.request(11, seen.append)
+        self.assertFalse(seen)
+        queue.push(11, "same")
+        queue.push(12, "before")
+        queue.request(12, seen.append)
+        queue.push(0, "reset")
+        self.assertEqual(queue.frames, {0: "reset"})
+        self.assertEqual(seen, ["same", "before"])
+
+    @unittest.skipUnless(READY and os.getenv("FR5_RGB_TEST") == "1", "Needs GL")
+    def test_measured_height_changes_and_invalid_depth_is_rejected(self):
+        from sorting.fr5_depth import cloud_xyz
+        from sorting.fr5_sorting import SortingSimulation, mujoco, np
+        from sorting.fr5_vision import BELT_CAMERA, HEIGHT, WIDTH, camera_rays, project_boxes
+
+        sim = SortingSimulation(count=2, static=True)
+        item = sim.items[0]
+        sim.position(item)[2] += .018
+        mujoco.mj_forward(sim.model, sim.data)
+        calibration = camera_rays(sim.model, sim.data)
+        with mujoco.Renderer(sim.model, height=HEIGHT, width=WIDTH) as renderer:
+            renderer.update_scene(sim.data, camera=BELT_CAMERA)
+            renderer.enable_depth_rendering()
+            depth = renderer.render()
+        origin, rays = calibration
+        distances = np.linalg.norm(np.cross(rays, sim.position(item)-origin), axis=2)
+        y, x = np.unravel_index(np.argmin(distances), distances.shape)
+        rows = [[x-14, y-14, x+14, y+14, .9, 0]]
+        detections, _ = project_boxes(rows, None, 0, depth=depth, calibration=calibration)
+        self.assertEqual(len(detections), 1)
+        d = detections[0]
+        np.testing.assert_allclose([d.x, d.y, d.z], sim.position(item)*1000, atol=1.)
+        cloud = cloud_xyz(*calibration, depth)
+        self.assertEqual(cloud.shape[1], 3)
+        self.assertTrue(np.isfinite(cloud).all())
+        depth[:] = np.nan
+        self.assertFalse(project_boxes(rows, None, 0, depth=depth, calibration=calibration)[0])
